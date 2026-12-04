@@ -20,4 +20,4 @@ The full threat model is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## How we scan
 
-CI runs lint, the test suite and the Python and JavaScript dependency licence checks on every push to `main` and on every pull request. GitHub secret scanning is turned on for this repository, with push protection. Changes to server-side fetch, browser access or the vault also get a dedicated security review before they're merged. Passing all of that doesn't prove a change is safe, though, so reports are always welcome.
+GitHub secret scanning is turned on for this repository, with push protection. Changes to server-side fetch, browser access or the vault get a dedicated security review before they're merged. Passing all of that doesn't prove a change is safe, though, so reports are always welcome.

@@ -10,7 +10,7 @@ Linked issue: #
 
 ## Checklist
 
-- [ ] CI passes, or I've explained below why a check fails.
+- [ ] The checks in CONTRIBUTING.md pass, or I've explained below why one fails.
 - [ ] I updated the docs (README, docs/, SECURITY.md) where the change needs it.
 - [ ] The diff contains no keys, tokens, credentials or personal data, including in tests and fixtures.
 - [ ] I understand every line of this change and I have tested it myself.

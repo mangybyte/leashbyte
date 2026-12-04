@@ -19,7 +19,7 @@ npm --prefix sdk/typescript test
 npm --prefix sdk/typescript run licenses
 ```
 
-CI runs the same checks on every push to `main` and every pull request, builds the static site and starts the Compose stack for a smoke test. If you change a route's contract, regenerate `openapi.json` and the SDK models as the [README](README.md#development) describes.
+Please run them before you open a pull request. If you change a route's contract, regenerate `openapi.json` and the SDK models as the [README](README.md#development) describes.
 
 ## What a good pull request looks like
 
@@ -31,7 +31,7 @@ CI runs the same checks on every push to `main` and every pull request, builds t
 
 ## How review works
 
-A maintainer reads every pull request, and we don't merge one until CI passes on it.
+A maintainer reads every pull request before we merge it.
 
 Small, focused changes get reviewed faster. A pull request that mixes a fix with a refactor or a new feature usually goes back to be split.
 
@@ -41,8 +41,6 @@ Some parts of the code are where a mistake turns into a security hole, so a chan
 - browser isolation and CDP access (`browser.py`, `browser_service.py`)
 - the fetch guard that keeps fetch and browser traffic away from loopback, private and metadata addresses (`url_guard.py`, `fetch.py`, `proxy.py`)
 - authentication: the API key checks in the REST API and the MCP server, the separate CDP capability key, and the service keys between internal services (`main.py`, `internal.py`, `mcp/server.py`)
-
-On a pull request from outside the project, CI doesn't start until a maintainer has read the change and approved the run. That applies to every outside pull request, so it's not a judgment on yours.
 
 We can't promise a review date. If a change doesn't fit the project, we'll close the pull request and say why, so you're not left waiting.
 

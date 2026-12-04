@@ -302,7 +302,7 @@ The default listener is loopback. Remote access takes explicit configuration, TL
 
 ### Security scanning
 
-CI runs the tests and the dependency licence checks on every push to `main` and every pull request. GitHub secret scanning, with push protection, is on for the repository. See [SECURITY.md](../SECURITY.md).
+GitHub secret scanning, with push protection, is on for the repository. See [SECURITY.md](../SECURITY.md).
 
 ## Licence review
 

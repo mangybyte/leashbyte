@@ -28,5 +28,5 @@ LeashByte is pre-alpha. These are the gaps we know about and the work we plan to
 
 - `certifi` (MPL-2.0) and `tld` (MPL-1.1, GPL-2.0-only or LGPL-2.1-or-later) fall outside our licence policy. We still need to decide whether to replace them or keep them as recorded exceptions.
 - The static site has no dependency licence inventory yet.
-- Third-party GitHub Actions and container images should be pinned by digest.
+- Container images should be pinned by digest.
 - Mail to the leashbyte.com addresses hasn't been verified end to end yet.

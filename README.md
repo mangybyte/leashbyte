@@ -421,8 +421,6 @@ uvx --from datamodel-code-generator==0.91.0 datamodel-codegen \
 npm --prefix sdk/typescript run generate
 ```
 
-The GitHub Actions workflow runs the same checks. It also starts the Compose stack against a controlled local fixture and makes one authenticated MCP call. CI doesn't deploy anything.
-
 ## Documents
 
 - [Architecture and threat model](https://github.com/mangybyte/leashbyte/blob/v0.1.3/docs/DESIGN.md)
