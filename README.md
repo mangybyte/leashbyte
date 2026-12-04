@@ -129,7 +129,7 @@ with LeashByteClient() as client:
 
 The client reads `LEASHBYTE_API_KEY` or `LEASHBYTE_API_KEY_FILE`. It doesn't read `LEASHBYTE_API_URL`, so pass `base_url` if the API isn't at the default `http://127.0.0.1:8080`.
 
-The client keeps its configured key out of `repr` and API errors. It can't do the same for your own logging, so keep request bodies, screenshots, page content and run artifacts out of your logs. There's a run example in [`sdk/python/README.md`](https://github.com/mangybyte/leashbyte/blob/v0.1.3/sdk/python/README.md).
+The client keeps its configured key out of `repr` and API errors. It can't do the same for your own logging, so keep request bodies, screenshots, page content and run artifacts out of your logs. There's a run example in [`sdk/python/README.md`](https://github.com/mangybyte/leashbyte/blob/v0.1.4/sdk/python/README.md).
 
 ## TypeScript SDK
 
@@ -147,7 +147,7 @@ const page = await client.fetchPage({ url: "https://example.com/" });
 console.log(page.status, page.final_url);
 ```
 
-The source lives in `sdk/typescript`. Its [README](https://github.com/mangybyte/leashbyte/blob/v0.1.3/sdk/typescript/README.md) has more usage details and shows how to build it from the checkout.
+The source lives in `sdk/typescript`. Its [README](https://github.com/mangybyte/leashbyte/blob/v0.1.4/sdk/typescript/README.md) has more usage details and shows how to build it from the checkout.
 
 The client reads `LEASHBYTE_API_KEY` or `LEASHBYTE_API_KEY_FILE`. Pass `baseUrl` to the constructor for a different API address. The configured key is redacted from inspection, JSON serialization and API errors.
 
@@ -383,9 +383,9 @@ The hook runs after the URL, network, robots and rate-limit checks. It receives 
 
 ## Configuration
 
-[`.env.example`](https://github.com/mangybyte/leashbyte/blob/v0.1.3/.env.example) has the main settings. Every application secret also has a `_FILE` variant for container secrets. The API won't start without an API key, and the vault won't start without a 32-byte master key.
+[`.env.example`](https://github.com/mangybyte/leashbyte/blob/v0.1.4/.env.example) has the main settings. Every application secret also has a `_FILE` variant for container secrets. The API won't start without an API key, and the vault won't start without a 32-byte master key.
 
-The OpenAPI schema is in [`openapi.json`](https://github.com/mangybyte/leashbyte/blob/v0.1.3/openapi.json).
+The OpenAPI schema is in [`openapi.json`](https://github.com/mangybyte/leashbyte/blob/v0.1.4/openapi.json).
 
 ## Stopping the services
 
@@ -423,15 +423,15 @@ npm --prefix sdk/typescript run generate
 
 ## Documents
 
-- [Architecture and threat model](https://github.com/mangybyte/leashbyte/blob/v0.1.3/docs/DESIGN.md)
-- [Known limits and next steps](https://github.com/mangybyte/leashbyte/blob/v0.1.3/docs/ROADMAP.md)
-- [Changelog](https://github.com/mangybyte/leashbyte/blob/v0.1.3/CHANGELOG.md)
-- [Third-party licences](https://github.com/mangybyte/leashbyte/blob/v0.1.3/docs/THIRD_PARTY.md)
-- [Python licence inventory](https://github.com/mangybyte/leashbyte/blob/v0.1.3/docs/python-licenses.json)
-- [JavaScript licence inventory](https://github.com/mangybyte/leashbyte/blob/v0.1.3/sdk/typescript/THIRD_PARTY_LICENSES.json)
-- [Security policy](https://github.com/mangybyte/leashbyte/blob/v0.1.3/SECURITY.md)
-- [Contributing](https://github.com/mangybyte/leashbyte/blob/v0.1.3/CONTRIBUTING.md)
+- [Architecture and threat model](https://github.com/mangybyte/leashbyte/blob/v0.1.4/docs/DESIGN.md)
+- [Known limits and next steps](https://github.com/mangybyte/leashbyte/blob/v0.1.4/docs/ROADMAP.md)
+- [Changelog](https://github.com/mangybyte/leashbyte/blob/v0.1.4/CHANGELOG.md)
+- [Third-party licences](https://github.com/mangybyte/leashbyte/blob/v0.1.4/docs/THIRD_PARTY.md)
+- [Python licence inventory](https://github.com/mangybyte/leashbyte/blob/v0.1.4/docs/python-licenses.json)
+- [JavaScript licence inventory](https://github.com/mangybyte/leashbyte/blob/v0.1.4/sdk/typescript/THIRD_PARTY_LICENSES.json)
+- [Security policy](https://github.com/mangybyte/leashbyte/blob/v0.1.4/SECURITY.md)
+- [Contributing](https://github.com/mangybyte/leashbyte/blob/v0.1.4/CONTRIBUTING.md)
 
 ## Licence
 
-LeashByte is licensed under the [Apache License 2.0](https://github.com/mangybyte/leashbyte/blob/v0.1.3/LICENSE). Copyright 2026 MangyByte Ltd. See [NOTICE](https://github.com/mangybyte/leashbyte/blob/v0.1.3/NOTICE) and the [third-party licences](https://github.com/mangybyte/leashbyte/blob/v0.1.3/docs/THIRD_PARTY.md) for dependency notices.
+LeashByte is licensed under the [Apache License 2.0](https://github.com/mangybyte/leashbyte/blob/v0.1.4/LICENSE). Copyright 2026 MangyByte Ltd. See [NOTICE](https://github.com/mangybyte/leashbyte/blob/v0.1.4/NOTICE) and the [third-party licences](https://github.com/mangybyte/leashbyte/blob/v0.1.4/docs/THIRD_PARTY.md) for dependency notices.

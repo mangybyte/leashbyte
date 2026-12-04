@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.4 - 2026-12-04
+
+A dependency update for two security advisories.
+
+### Security
+
+- The locked `lxml-html-clean` moves from 0.4.6 to 0.4.7, which fixes GHSA-vfhw-gfwp-vxfj and GHSA-5gvf-7wqf-r4cv. It comes in through `trafilatura` and `justext`, but the cleaner never runs in LeashByte: our code doesn't call it, and the only call on that path is inside `justext`'s own `justext()` function, which `trafilatura` doesn't use. So we don't believe LeashByte was exploitable through either advisory. The update still takes the old version out of the lock file and the Docker images. Nothing in the dependency chain pins `lxml-html-clean`, so a fresh `pip install` of `leashbyte` already resolves the newest version. To update an existing environment, run `pip install -U lxml-html-clean`. If you run the Docker stack, rebuild it with `docker compose up --build -d`.
+
+### Notes
+
+- There are no code changes. The Python and TypeScript SDKs get the new version number only, to keep all the packages in step.
+
 ## 0.1.3 - 2026-11-11
 
 The whole stack now comes back after a reboot.
