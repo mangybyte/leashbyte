@@ -39,7 +39,6 @@
   },
   "devDependencies": {
     "@types/node": "^25.0.0",
-    "license-checker": "^25.0.1",
     "openapi-typescript": "^7.13.0",
     "typescript": "^5.9.0"
   }

@@ -31,7 +31,7 @@ Python wheels keep their licence files in the installed `dist-info` directories.
 
 ## JavaScript
 
-[`../sdk/typescript/THIRD_PARTY_LICENSES.json`](../sdk/typescript/THIRD_PARTY_LICENSES.json) lists the 92 locked development packages. The TypeScript SDK has no runtime npm dependencies, so these are only the tools that build it, generate the OpenAPI types, run the tests and produce this inventory.
+[`../sdk/typescript/THIRD_PARTY_LICENSES.json`](../sdk/typescript/THIRD_PARTY_LICENSES.json) lists the 35 locked development packages. The TypeScript SDK has no runtime npm dependencies, so these are only the tools that build it, generate the OpenAPI types and run the tests.
 
 After a dependency change, run:
 
