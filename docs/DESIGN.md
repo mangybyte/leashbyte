@@ -74,6 +74,10 @@ The URL guard checks every redirect and every new DNS answer, not just the first
 
 Each session is held by a lease. When the lease expires, the browser stops. A session can't attach to a profile that another session is using.
 
+A page can keep its main thread busy forever, so nothing waits for a page without a limit. A single read gets 10 seconds and a whole snapshot gets 20. While a click, a fill or a navigation runs, the pool checks that the page can still run a script, and gives up after 10 seconds of silence. Time that a navigation spends waiting for its server doesn't count, so a slow site isn't mistaken for a page that hangs. A page that goes over a limit loses its session: the call returns `page_unresponsive` with HTTP 504, and the profile is free again.
+
+Closing doesn't wait for the action that is running. Chrome gets 5 seconds to close, and then the pool kills it. That holds for `DELETE`, for a page that hangs and for a lease that ends, and each browser closes in its own task so one can't delay another. A session that is still opening its start page counts towards the session limit, but other clients don't wait for it.
+
 ### Agent run
 
 1. The API validates the goal and creates a run record.

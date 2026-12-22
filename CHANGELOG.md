@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A page that never answers, such as one with an endless script loop, no longer blocks the browser pool. Page reads had no time limit, and they held the locks that `DELETE`, the lease clean-up and other clients needed, so any site an agent visited could take the pool down until a restart. Now the call returns HTTP 504 with the code `page_unresponsive` after about 10 seconds, and the session is closed. If Chrome doesn't close within 5 seconds, we kill it.
+- `DELETE` and the end of a lease close the browser right away, even while an action is running. That action returns an error.
+- Opening a session no longer makes other clients wait until its start page has loaded.
+
+### Changed
+
+- A page that blocks its main thread for more than 10 seconds, or that needs more than 20 seconds for a snapshot, now loses its session. Before, the call waited. A server that is slow to respond to a navigation still gets the full navigation timeout.
+
 ## 0.1.4 - 2026-12-04
 
 A dependency update for two security advisories.

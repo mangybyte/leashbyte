@@ -7,11 +7,15 @@ import hashlib
 import hmac
 import html
 import importlib
+import logging
 import os
 import re
 import secrets
+import signal
 import time
 import uuid
+from collections.abc import Awaitable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,7 +25,7 @@ import httpx
 import websockets
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
-from playwright.async_api import BrowserContext, ElementHandle, Route, async_playwright
+from playwright.async_api import BrowserContext, ElementHandle, Page, Route, async_playwright
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Request as PlaywrightRequest
 
@@ -33,6 +37,8 @@ from .proxy import GuardedProxy
 from .url_guard import URLGuard
 from .vault import https_page_origin, placeholder_parts
 
+logger = logging.getLogger("leashbyte.browser")
+
 USER_AGENT = "LeashByte/0.1 (+https://leashbyte.com)"
 # The model sees at most this much visible page text per observation. The page script
 # reads up to the scan limit, so redaction runs on more text than the model gets.
@@ -40,6 +46,14 @@ PAGE_TEXT_LIMIT = 4_000
 PAGE_TEXT_SCAN_LIMIT = 100_000
 NODE_NAME_LIMIT = 300
 NODE_NAME_SCAN_LIMIT = 2_000
+# A page can keep its main thread busy forever, and Playwright has no time limit of its own
+# for most reads. One read gets PAGE_READ_SECONDS. A whole snapshot makes hundreds of reads,
+# so it has a limit too. A page that goes over either limit loses its browser.
+PAGE_READ_SECONDS = 10
+SNAPSHOT_SECONDS = 20
+# Chrome gets this long to close by itself before we kill it.
+BROWSER_CLOSE_SECONDS = 5
+BROWSER_KILL_SECONDS = 5
 PAGE_TEXT_SCRIPT = """limit => {
   const body = document.body;
   const text = body ? String(body.innerText || '') : '';
@@ -68,6 +82,36 @@ class ProfileLease:
             return
         fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
         self.handle.close()
+
+
+def chrome_processes(profile_dir: Path) -> list[int]:
+    """Find the Chrome processes that use a profile directory."""
+    argument = f"--user-data-dir={profile_dir}".encode()
+    found = []
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            if argument in (entry / "cmdline").read_bytes().split(b"\0"):
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+async def kill_chrome(profile_dir: Path) -> None:
+    """Kill what is left of a browser and wait until it is gone."""
+    deadline = time.monotonic() + BROWSER_KILL_SECONDS
+    while processes := chrome_processes(profile_dir):
+        if time.monotonic() > deadline:
+            logger.error("Chrome did not stop after a kill processes=%d", len(processes))
+            return
+        for pid in processes:
+            with suppress(ProcessLookupError, PermissionError):
+                # Playwright starts Chrome as a group leader, so this takes the renderers too.
+                if os.getpgid(pid) == pid:
+                    os.killpg(pid, signal.SIGKILL)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+        await asyncio.sleep(0.05)
 
 
 class CDPGrantStore:
@@ -149,10 +193,13 @@ class Session:
     expires_at: float
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     latest_snapshot: str = ""
+    page: Page | None = None
     marks: dict[int, ElementHandle] = field(default_factory=dict)
     redactions: list[str] = field(default_factory=list)
     cdp_issued: bool = False
     closed: bool = False
+    closing: asyncio.Task | None = None
+    navigations: set[PlaywrightRequest] = field(default_factory=set)
 
 
 class BrowserPool:
@@ -163,7 +210,7 @@ class BrowserPool:
         self.fetcher = Fetcher(settings)
         self.throttle = HostThrottle(settings.fetch_min_host_interval_seconds)
         self.sessions: dict[str, Session] = {}
-        self.guard_lock = asyncio.Lock()
+        self.opening: set[str] = set()
         self.playwright = None
         self.grants = CDPGrantStore(settings.cdp_grant_seconds)
         self.signer = WebBotAuthSigner(settings)
@@ -178,110 +225,128 @@ class BrowserPool:
         self.playwright = await async_playwright().start()
 
     async def stop(self) -> None:
-        for session_id in list(self.sessions):
-            await self.close(session_id, missing_ok=True)
+        sessions = list(self.sessions.values())
+        await asyncio.gather(*(self.end(session) for session in sessions), return_exceptions=True)
         if self.playwright is not None:
             await self.playwright.stop()
         await self.proxy.stop()
 
     async def reap(self) -> None:
         now = time.time()
-        for session_id, session in list(self.sessions.items()):
+        for session in list(self.sessions.values()):
             if session.expires_at <= now:
-                await self.close(session_id, missing_ok=True)
+                # Not awaited: one browser that is slow to stop must not delay the others.
+                self.end(session)
 
     async def create(
         self, profile: str, start_url: str | None, proxy: str | None, lease_seconds: int | None
     ) -> dict:
-        async with self.guard_lock:
-            if len(self.sessions) >= self.settings.browser_max_sessions:
-                raise LeashByteError(429, "browser_capacity", "The browser pool is full.")
-            if any(session.profile == profile for session in self.sessions.values()):
-                raise LeashByteError(
-                    409, "profile_in_use", "The profile is in another live session."
-                )
-            if proxy is not None:
-                raise LeashByteError(
-                    422,
-                    "proxy_not_supported",
-                    "Custom proxies are not supported. The browser uses its own guarded proxy.",
-                )
-            lease = ProfileLease(self.settings.browser_profile_root, profile)
-            try:
-                duration = min(
-                    lease_seconds or self.settings.browser_lease_seconds,
-                    self.settings.browser_lease_seconds,
-                )
-                args = [
-                    "--remote-debugging-address=127.0.0.1",
-                    "--remote-debugging-port=0",
-                    "--disable-background-networking",
-                    "--disable-component-update",
-                    "--disable-dev-shm-usage",
-                    "--disable-quic",
-                    "--disable-sync",
-                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-                    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
-                    "--metrics-recording-only",
-                    "--no-default-browser-check",
-                    "--no-first-run",
-                    "--proxy-bypass-list=<-loopback>",
-                ]
-                spkis = [
-                    item.strip()
-                    for item in self.settings.browser_tls_spki_allowlist.split(",")
-                    if item.strip()
-                ]
-                if spkis:
-                    args.append(f"--ignore-certificate-errors-spki-list={','.join(spkis)}")
-                proxy_settings = {"server": f"http://127.0.0.1:{self.proxy.port}"}
-                context = await self.playwright.chromium.launch_persistent_context(
-                    user_data_dir=str(self.settings.browser_profile_root / profile),
-                    channel="chrome",
-                    headless=True,
-                    chromium_sandbox=False,
-                    accept_downloads=False,
-                    proxy=proxy_settings,
-                    args=args,
-                    user_agent=USER_AGENT,
-                    service_workers="block",
-                    env={
-                        "HOME": "/tmp",  # noqa: S108 - private container tmpfs
-                        "LANG": "C.UTF-8",
-                        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-                        "TMPDIR": "/tmp",  # noqa: S108 - private container tmpfs
-                        "TZ": "UTC",
-                    },
-                )
-                session = Session(
-                    id=uuid.uuid4().hex,
-                    profile=profile,
-                    context=context,
-                    lease=lease,
-                    expires_at=time.time() + duration,
-                )
-                self.sessions[session.id] = session
+        # There is no await between these checks and the reservation, so two calls can't both
+        # take the last place. Other clients don't wait while this browser opens its page.
+        if len(self.sessions) + len(self.opening) >= self.settings.browser_max_sessions:
+            raise LeashByteError(429, "browser_capacity", "The browser pool is full.")
+        if profile in self.opening or any(
+            session.profile == profile for session in self.sessions.values()
+        ):
+            raise LeashByteError(409, "profile_in_use", "The profile is in another live session.")
+        if proxy is not None:
+            raise LeashByteError(
+                422,
+                "proxy_not_supported",
+                "Custom proxies are not supported. The browser uses its own guarded proxy.",
+            )
+        lease = ProfileLease(self.settings.browser_profile_root, profile)
+        self.opening.add(profile)
+        try:
+            session = await self.launch(profile, lease, lease_seconds)
+        except BaseException:
+            await kill_chrome(self.settings.browser_profile_root / profile)
+            lease.release()
+            raise
+        finally:
+            self.opening.discard(profile)
+        try:
+            await session.context.route(
+                "**/*", lambda route, request: self.intercept(session, route, request)
+            )
+            if start_url:
+                await self.navigate(session, start_url)
+            await self.snapshot(session)
+            return self.describe(session)
+        except BaseException:
+            await self.close(session.id, missing_ok=True)
+            raise
 
-                def release_closed_context() -> None:
-                    if not session.closed:
-                        session.closed = True
-                        session.lease.release()
-                        self.sessions.pop(session.id, None)
+    async def launch(self, profile: str, lease: ProfileLease, lease_seconds: int | None) -> Session:
+        duration = min(
+            lease_seconds or self.settings.browser_lease_seconds,
+            self.settings.browser_lease_seconds,
+        )
+        args = [
+            "--remote-debugging-address=127.0.0.1",
+            "--remote-debugging-port=0",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-dev-shm-usage",
+            "--disable-quic",
+            "--disable-sync",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+            "--metrics-recording-only",
+            "--no-default-browser-check",
+            "--no-first-run",
+            "--proxy-bypass-list=<-loopback>",
+        ]
+        spkis = [
+            item.strip()
+            for item in self.settings.browser_tls_spki_allowlist.split(",")
+            if item.strip()
+        ]
+        if spkis:
+            args.append(f"--ignore-certificate-errors-spki-list={','.join(spkis)}")
+        proxy_settings = {"server": f"http://127.0.0.1:{self.proxy.port}"}
+        context = await self.playwright.chromium.launch_persistent_context(
+            user_data_dir=str(self.settings.browser_profile_root / profile),
+            channel="chrome",
+            headless=True,
+            chromium_sandbox=False,
+            accept_downloads=False,
+            proxy=proxy_settings,
+            args=args,
+            user_agent=USER_AGENT,
+            service_workers="block",
+            env={
+                "HOME": "/tmp",  # noqa: S108 - private container tmpfs
+                "LANG": "C.UTF-8",
+                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "TMPDIR": "/tmp",  # noqa: S108 - private container tmpfs
+                "TZ": "UTC",
+            },
+        )
+        session = Session(
+            id=uuid.uuid4().hex,
+            profile=profile,
+            context=context,
+            lease=lease,
+            expires_at=time.time() + duration,
+        )
+        self.sessions[session.id] = session
 
-                context.on("close", release_closed_context)
-                await context.route(
-                    "**/*", lambda route, request: self.intercept(session, route, request)
-                )
-                if start_url:
-                    await self.navigate(session, start_url)
-                await self.snapshot(session)
-                return self.describe(session)
-            except BaseException:
-                if "session" in locals():
-                    await self.close(session.id, missing_ok=True)
-                else:
-                    lease.release()
-                raise
+        def release_closed_context() -> None:
+            if not session.closed:
+                session.closed = True
+                session.lease.release()
+                self.sessions.pop(session.id, None)
+
+        def navigation_started(request: PlaywrightRequest) -> None:
+            if request.is_navigation_request():
+                session.navigations.add(request)
+
+        context.on("close", release_closed_context)
+        context.on("request", navigation_started)
+        context.on("response", lambda response: session.navigations.discard(response.request))
+        context.on("requestfailed", lambda request: session.navigations.discard(request))
+        return session
 
     @staticmethod
     def redaction_variants(secret: str) -> set[str]:
@@ -370,47 +435,124 @@ class BrowserPool:
             if missing_ok:
                 return
             raise LeashByteError(404, "session_not_found", "The browser session was not found.")
-        async with session.lock:
+        await asyncio.shield(self.end(session))
+
+    def end(self, session: Session) -> asyncio.Task:
+        """Start to close a session. Every caller gets the same task.
+
+        This doesn't take the session lock. A stuck action can hold that lock, and closing the
+        browser is what ends the action.
+        """
+        if session.closing is None:
+            session.closed = True
+            session.closing = asyncio.create_task(self.stop_browser(session))
+        return session.closing
+
+    async def stop_browser(self, session: Session) -> None:
+        try:
+            async with asyncio.timeout(BROWSER_CLOSE_SECONDS):
+                await session.context.close()
+        except (TimeoutError, PlaywrightError) as error:
+            logger.warning("Chrome did not close by itself type=%s", type(error).__name__)
+        finally:
+            await kill_chrome(self.settings.browser_profile_root / session.profile)
+            session.lease.release()
+            self.sessions.pop(session.id, None)
+
+    @asynccontextmanager
+    async def page_limit(self, session: Session, seconds: float | None):
+        """Bound work that needs an answer from the page, and close the browser if it's late."""
+        try:
+            async with asyncio.timeout(seconds):
+                yield
+        except TimeoutError as error:
+            await self.close(session.id, missing_ok=True)
+            raise LeashByteError(
+                504,
+                "page_unresponsive",
+                "The page stopped responding, so the browser session was closed.",
+            ) from error
+        except (PlaywrightError, IndexError) as error:
+            # A closed context has no pages, so a lookup can fail before Playwright does.
             if not session.closed:
-                session.closed = True
-                try:
-                    await session.context.close()
-                finally:
-                    session.lease.release()
-                    self.sessions.pop(session_id, None)
+                raise
+            if session.expires_at <= time.time():
+                raise LeashByteError(
+                    410, "session_expired", "The browser session lease expired."
+                ) from error
+            raise LeashByteError(
+                404, "session_not_found", "The browser session was closed."
+            ) from error
+
+    async def while_responsive(self, session: Session, page: Page, step: Awaitable):
+        """Wait for a slow browser step for as long as the page can still run a script.
+
+        The step has its own Playwright time limit. A button that never becomes clickable or a
+        slow download runs into that one and keeps the session.
+        """
+        task = asyncio.ensure_future(step)
+        # Nobody awaits the step after the page went over its limit, so read its error here.
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        try:
+            async with self.page_limit(session, None):
+                last_answer = time.monotonic()
+                while not task.done():
+                    try:
+                        async with asyncio.timeout(1):
+                            with suppress(PlaywrightError):
+                                await page.evaluate("0")
+                        last_answer = time.monotonic()
+                    except TimeoutError:
+                        # Chrome holds scripts back while a navigation waits for its server.
+                        # That is a slow site, and not a page that hangs.
+                        if session.navigations:
+                            last_answer = time.monotonic()
+                        elif time.monotonic() - last_answer >= PAGE_READ_SECONDS:
+                            raise
+                    await asyncio.wait({task}, timeout=0.25)
+                return await task
+        finally:
+            task.cancel()
 
     async def snapshot(self, session: Session) -> dict:
+        async with self.page_limit(session, SNAPSHOT_SECONDS):
+            return await self.read_page(session)
+
+    async def read_page(self, session: Session) -> dict:
         page = session.context.pages[-1]
         marks: dict[int, ElementHandle] = {}
         nodes = []
-        elements = await page.query_selector_all(
-            "a[href],button,input,select,textarea,[role='button'],[role='link'],[tabindex]"
-        )
+        async with self.page_limit(session, PAGE_READ_SECONDS):
+            elements = await page.query_selector_all(
+                "a[href],button,input,select,textarea,[role='button'],[role='link'],[tabindex]"
+            )
         for element in elements[:200]:
             try:
-                if not await element.is_visible() or not await element.is_enabled():
-                    continue
-                details = await element.evaluate(
-                    """(element, limit) => {
-                      const tag = element.tagName.toLowerCase();
-                      const text = String(
-                        element.getAttribute('aria-label') || element.innerText ||
-                        element.getAttribute('placeholder') || element.getAttribute('name') || ''
-                      );
-                      const roles = {
-                        a: 'link', button: 'button', input: 'textbox',
-                        select: 'combobox', textarea: 'textbox'
-                      };
-                      return {
-                        tag,
-                        role: element.getAttribute('role') || (roles[tag] || tag),
-                        name: text.slice(0, limit),
-                        name_cut: text.length > limit,
-                        input_type: tag === 'input' ? element.type : null
-                      };
-                    }""",
-                    NODE_NAME_SCAN_LIMIT,
-                )
+                async with self.page_limit(session, PAGE_READ_SECONDS):
+                    if not await element.is_visible() or not await element.is_enabled():
+                        continue
+                    details = await element.evaluate(
+                        """(element, limit) => {
+                          const tag = element.tagName.toLowerCase();
+                          const text = String(
+                            element.getAttribute('aria-label') || element.innerText ||
+                            element.getAttribute('placeholder') ||
+                            element.getAttribute('name') || ''
+                          );
+                          const roles = {
+                            a: 'link', button: 'button', input: 'textbox',
+                            select: 'combobox', textarea: 'textbox'
+                          };
+                          return {
+                            tag,
+                            role: element.getAttribute('role') || (roles[tag] || tag),
+                            name: text.slice(0, limit),
+                            name_cut: text.length > limit,
+                            input_type: tag === 'input' ? element.type : null
+                          };
+                        }""",
+                        NODE_NAME_SCAN_LIMIT,
+                    )
                 name, _ = self.bounded_redact(
                     session,
                     details.pop("name", ""),
@@ -424,7 +566,8 @@ class BrowserPool:
             except PlaywrightError:
                 continue
         try:
-            page_text = await page.evaluate(PAGE_TEXT_SCRIPT, PAGE_TEXT_SCAN_LIMIT)
+            async with self.page_limit(session, PAGE_READ_SECONDS):
+                page_text = await page.evaluate(PAGE_TEXT_SCRIPT, PAGE_TEXT_SCAN_LIMIT)
         except PlaywrightError:
             page_text = {}
         if not isinstance(page_text, dict):
@@ -436,13 +579,16 @@ class BrowserPool:
             PAGE_TEXT_LIMIT,
             PAGE_TEXT_SCAN_LIMIT,
         )
+        async with self.page_limit(session, PAGE_READ_SECONDS):
+            title = await page.title()
+        session.page = page
         session.marks = marks
         session.latest_snapshot = uuid.uuid4().hex
         return {
             "session_id": session.id,
             "snapshot_id": session.latest_snapshot,
             "url": self.redact(session, page.url),
-            "title": self.redact(session, await page.title()),
+            "title": self.redact(session, title),
             "nodes": nodes,
             "text": text,
             "text_truncated": text_truncated,
@@ -484,11 +630,16 @@ class BrowserPool:
                 512_000,
             )
         try:
-            page = session.context.pages[-1]
-            response = await page.goto(
-                target.url,
-                wait_until="domcontentloaded",
-                timeout=self.settings.browser_navigation_timeout_seconds * 1000,
+            async with self.page_limit(session, None):
+                page = session.context.pages[-1]
+            response = await self.while_responsive(
+                session,
+                page,
+                page.goto(
+                    target.url,
+                    wait_until="domcontentloaded",
+                    timeout=self.settings.browser_navigation_timeout_seconds * 1000,
+                ),
             )
             if response is not None and response.status >= 400:
                 raise LeashByteError(
@@ -510,7 +661,8 @@ class BrowserPool:
                     raise LeashByteError(422, "invalid_action", "Navigation needs a URL.")
                 await self.navigate(session, body.url)
             elif body.action == "scroll":
-                await session.context.pages[-1].mouse.wheel(body.x, body.y)
+                async with self.page_limit(session, PAGE_READ_SECONDS):
+                    await session.context.pages[-1].mouse.wheel(body.x, body.y)
                 await asyncio.sleep(0.1)
             else:
                 if body.mark is None or body.mark not in session.marks:
@@ -518,9 +670,11 @@ class BrowserPool:
                         422, "invalid_mark", "The action needs a mark from the current snapshot."
                     )
                 element = session.marks[body.mark]
+                # The page the marks came from. A click can have opened another one since.
+                page = session.page
                 try:
                     if body.action == "click":
-                        await element.click()
+                        await self.while_responsive(session, page, element.click())
                     elif body.action == "type":
                         if body.text is None or "{{credential:" in body.text:
                             raise LeashByteError(
@@ -528,19 +682,23 @@ class BrowserPool:
                                 "invalid_action",
                                 "Use public text or a credential placeholder action.",
                             )
-                        await element.type(body.text)
+                        await self.while_responsive(session, page, element.type(body.text))
                     elif body.action == "select":
                         if not body.values:
                             raise LeashByteError(
                                 422, "invalid_action", "Select needs at least one option value."
                             )
-                        await element.select_option(body.values)
+                        await self.while_responsive(
+                            session, page, element.select_option(body.values)
+                        )
                     elif body.action == "fill_secret":
                         if body.placeholder is None:
                             raise LeashByteError(
                                 422, "invalid_action", "Secret fill needs a credential placeholder."
                             )
-                        await self.fill_secret(session, element, body.placeholder)
+                        await self.while_responsive(
+                            session, page, self.fill_secret(session, element, body.placeholder)
+                        )
                 except PlaywrightError as error:
                     raise LeashByteError(
                         409, "action_failed", "The marked element did not accept the action."
@@ -555,7 +713,8 @@ class BrowserPool:
                 "Use a different session for CDP or credential fills.",
             )
         alias, field_name = placeholder_parts(placeholder)
-        frame = await element.owner_frame()
+        async with self.page_limit(session, PAGE_READ_SECONDS):
+            frame = await element.owner_frame()
         if frame is None or frame.parent_frame is not None:
             raise LeashByteError(
                 422, "invalid_secret_target", "Fill credentials only in a main-page input."
@@ -564,13 +723,14 @@ class BrowserPool:
         origin = https_page_origin(page_url)
 
         async def check_target() -> None:
-            target = await element.evaluate(
-                """element => ({
-                  tag: element.tagName.toLowerCase(),
-                  type: element.type || '',
-                  form_action: element.form ? element.form.action : ''
-                })"""
-            )
+            async with self.page_limit(session, PAGE_READ_SECONDS):
+                target = await element.evaluate(
+                    """element => ({
+                      tag: element.tagName.toLowerCase(),
+                      type: element.type || '',
+                      form_action: element.form ? element.form.action : ''
+                    })"""
+                )
             allowed = {"password"} if field_name == "password" else {"text", "email", "tel"}
             if target["tag"] != "input" or target["type"] not in allowed:
                 raise LeashByteError(
@@ -637,7 +797,11 @@ class BrowserPool:
                     "screenshot_redaction_active",
                     "Screenshots are disabled after a credential fill in this session.",
                 )
-            return await session.context.pages[-1].screenshot(type="png", full_page=False)
+            async with self.page_limit(session, None):
+                page = session.context.pages[-1]
+            return await self.while_responsive(
+                session, page, page.screenshot(type="png", full_page=False)
+            )
 
     async def cdp_grant(self, session: Session, supplied_key: str | None) -> dict:
         async with session.lock:

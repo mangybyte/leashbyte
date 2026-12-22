@@ -378,8 +378,8 @@ async def text_snapshot(text: str) -> dict:
         marks={},
         latest_snapshot="",
     )
-    pool = SimpleNamespace(redact=BrowserPool.redact, bounded_redact=BrowserPool.bounded_redact)
-    return await BrowserPool.snapshot(pool, session)
+    pool = BrowserPool(Settings(_env_file=None, api_key="test-only-key"))
+    return await pool.snapshot(session)
 
 
 async def test_page_text_is_redacted_bounded_and_counted() -> None:
