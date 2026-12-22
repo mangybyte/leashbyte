@@ -375,6 +375,7 @@ async def text_snapshot(text: str) -> dict:
         id="session",
         context=SimpleNamespace(pages=[TextPage(text)]),
         redactions=[SECRET],
+        navigations=set(),
         marks={},
         latest_snapshot="",
     )

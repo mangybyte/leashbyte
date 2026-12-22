@@ -339,8 +339,10 @@ class BrowserPool:
                 self.sessions.pop(session.id, None)
 
         def navigation_started(request: PlaywrightRequest) -> None:
-            if request.is_navigation_request():
-                session.navigations.add(request)
+            # Only the main page counts. A frame must not be able to look like a slow site.
+            with suppress(PlaywrightError):
+                if request.is_navigation_request() and request.frame.parent_frame is None:
+                    session.navigations.add(request)
 
         context.on("close", release_closed_context)
         context.on("request", navigation_started)
@@ -515,6 +517,11 @@ class BrowserPool:
             task.cancel()
 
     async def snapshot(self, session: Session) -> dict:
+        # A script can send the page to a slow server after the action is done. Reads get no
+        # answer until that server responds, so wait here, where it doesn't count as a hang.
+        deadline = time.monotonic() + self.settings.browser_navigation_timeout_seconds
+        while session.navigations and not session.closed and time.monotonic() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(0.05)
         async with self.page_limit(session, SNAPSHOT_SECONDS):
             return await self.read_page(session)
 

@@ -20,6 +20,8 @@ pytestmark = pytest.mark.skipif(
 PAGES = {
     "/ok": "<title>ok</title><p>A normal page.</p>",
     "/loop": "<title>loop</title><script>while(true){}</script>",
+    "/moves": "<title>moves</title><script>setTimeout(()=>location='/slow',500)</script>",
+    "/slow": "<title>slow</title>",
     "/trap": "<title>trap</title><button onclick='while(true){}'>Go</button>",
 }
 
@@ -28,6 +30,8 @@ PAGES = {
 async def site():
     async def answer(reader, writer):
         path = (await reader.readuntil(b"\r\n\r\n")).split()[1].decode("ascii")
+        if path == "/slow":
+            await asyncio.sleep(4)
         body = PAGES.get(path, "").encode("utf-8")
         writer.write(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n"
@@ -109,3 +113,10 @@ async def test_a_stuck_action_does_not_delay_the_close(pool, site, monkeypatch, 
         with pytest.raises(LeashByteError):
             await stuck
     assert_released(pool, "bad")
+
+
+async def test_a_slow_server_does_not_end_the_session(pool, site) -> None:
+    created = await pool.create("slow", f"http://{site}/moves", None, None)
+    await asyncio.sleep(1)
+    observed = await pool.snapshot(pool.get(created["id"]))
+    assert observed["title"] == "slow"
