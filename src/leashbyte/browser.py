@@ -704,9 +704,7 @@ class BrowserPool:
         )
         async with self.page_limit(session, PAGE_READ_SECONDS):
             title = await page.title()
-        title_text, _ = self.bounded_redact(
-            session, title, False, TITLE_LIMIT, TITLE_SCAN_LIMIT
-        )
+        title_text, _ = self.bounded_redact(session, title, False, TITLE_LIMIT, TITLE_SCAN_LIMIT)
         session.page = page
         session.marks = marks
         session.latest_snapshot = uuid.uuid4().hex
