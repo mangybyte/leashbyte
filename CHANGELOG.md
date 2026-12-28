@@ -20,7 +20,7 @@
 ### Changed
 
 - A page that blocks its main thread for more than 10 seconds, or that needs more than 20 seconds for a snapshot, now loses its session. Before, the call waited. A server that is slow to respond to a navigation still gets the full navigation timeout.
-- `POST /v1/browser/sessions` takes an `allowed_origins` field. A main-page navigation to an origin outside that list is stopped before the request is sent, and the next snapshot reports `origin_not_allowed` with the origin it refused. Every hop of a redirect is checked. Images, scripts and frames are not held to the list. An empty list sets no limit.
+- `POST /v1/browser/sessions` takes an `allowed_origins` field. A main-page navigation to an origin outside that list is stopped before the request is sent, and the action that carried it reports `origin_not_allowed` with the origin it refused. A redirect that lands outside the list is refused the same way. Images, scripts and frames are not held to the list. An empty list sets no limit.
 
 ## 0.1.4 - 2026-12-04
 

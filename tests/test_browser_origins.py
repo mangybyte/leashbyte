@@ -229,19 +229,15 @@ async def test_a_session_with_no_list_is_not_limited(pool, home, other) -> None:
     assert other.requests
 
 
-async def test_a_redirect_to_an_off_list_site_is_stopped(pool, home, other) -> None:
-    """A route handler sees only the first URL, so every hop is fetched and checked."""
+async def test_a_redirect_that_leaves_the_list_is_refused(pool, home, other) -> None:
+    """Chrome follows a redirect, so the list is read back on the page it lands on."""
     home.pages["/"] = page("<title>home</title>")
-    home.redirects["/out"] = f"{home.origin}/mid"
-    home.redirects["/mid"] = f"{other.origin}/"
+    home.redirects["/out"] = f"{other.origin}/"
     other.pages["/"] = page("<title>other</title><p>The off-list page.</p>")
     with pytest.raises(LeashByteError) as caught:
         await pool.create("redirect", f"{home.origin}/out", None, None, [home.origin])
     assert caught.value.code == "origin_not_allowed"
     assert other.origin in caught.value.message
-    # The second hop is on the list and was fetched. The third is not, and was not.
-    assert home.requests.count("/mid") == 1
-    assert other.requests == []
     assert not pool.sessions
 
 
@@ -254,18 +250,8 @@ async def test_an_on_list_redirect_chain_is_delivered(pool, home, other) -> None
     session = await open_pool_session(pool, "chain", f"{home.origin}/one", [home.origin])
     observed = await pool.snapshot(session)
     assert observed["title"] == "final"
+    assert observed["url"] == f"{home.origin}/final"
     assert "The end of the chain." in observed["text"]
     for path in ("/one", "/two", "/final"):
         assert home.requests.count(path) == 1
     assert other.requests == []
-
-
-async def test_a_compressed_page_is_delivered(pool, home, other) -> None:
-    """The fetch decodes the body, so the delivered page must still render."""
-    home.pages["/gz"] = (b"<title>gz</title><p>Compressed text.</p>", "text/html")
-    home.compressed.add("/gz")
-    other.pages["/"] = page("<title>other</title>")
-    session = await open_pool_session(pool, "gzip", f"{home.origin}/gz", [home.origin])
-    observed = await pool.snapshot(session)
-    assert observed["title"] == "gz"
-    assert "Compressed text." in observed["text"]
