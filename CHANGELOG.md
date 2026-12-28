@@ -14,7 +14,7 @@
 - A cancelled session open checks for a leftover Chrome a second time, after a short wait, so most browsers that finish starting late do not survive.
 - A relative `LEASHBYTE_BROWSER_PROFILE_ROOT` is made absolute when the settings load, so the cleanup that stops Chrome can always see it.
 - The page title takes the same path as the page text: we redact secret values from it, and we cut it at 300 characters.
-- The address guard now denies one address and two address ranges that are not public web addresses: Azure's platform service (`168.63.129.16`), the retired 6to4 relay anycast range (`192.88.99.0/24`), and the old site-local IPv6 range (`fec0::/10`).
+- The address guard now denies three more destinations that are not public web addresses. They are Azure's platform service (`168.63.129.16`), the retired 6to4 relay anycast range (`192.88.99.0/24`) and the old site-local IPv6 range (`fec0::/10`).
 
 ### Changed
 

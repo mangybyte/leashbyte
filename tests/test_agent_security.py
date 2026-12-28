@@ -446,7 +446,7 @@ async def test_title_is_redacted_and_bounded() -> None:
     assert len(huge["title"]) == TITLE_LIMIT
     assert SECRET not in huge["title"]
 
-    # A secret past the scan cut is dropped with the margin, not shown raw.
+    # A secret past the scan cut never reaches the model.
     far = await text_snapshot("First quote", title=("title word " * 40_000) + SECRET)
     assert len(far["title"]) == TITLE_LIMIT
     assert SECRET not in far["title"]

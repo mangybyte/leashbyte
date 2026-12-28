@@ -108,6 +108,7 @@ def test_special_addresses_are_denied_by_name() -> None:
     assert denied_address(ipaddress.ip_address("192.88.99.1"))
     assert denied_address(ipaddress.ip_address("fec0::1"))
     assert denied_address(ipaddress.ip_address("::ffff:168.63.129.16"))
+    assert denied_address(ipaddress.ip_address("64:ff9b::168.63.129.16"))
     assert not denied_address(ipaddress.ip_address("8.8.8.8"))
 
 
