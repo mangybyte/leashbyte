@@ -26,7 +26,7 @@ LeashByte is pre-alpha. These are the gaps we know about and the work we plan to
 
 ## Dependencies and releases
 
-- `certifi` (MPL-2.0) and `tld` (MPL-1.1, GPL-2.0-only or LGPL-2.1-or-later) fall outside our licence policy. We still need to decide whether to replace them or keep them as recorded exceptions.
+- `certifi` (MPL-2.0) and `tld` (MPL-1.1, GPL-2.0-only or LGPL-2.1-or-later) fall outside our licence policy. We keep both as recorded exceptions. Neither one is modified, and `scripts/python_licenses.py` fails if either licence changes.
 - The static site has no dependency licence inventory yet.
 - Container images should be pinned by digest.
 - Mail to the leashbyte.com addresses hasn't been verified end to end yet.
