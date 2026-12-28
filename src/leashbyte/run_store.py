@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -14,6 +15,8 @@ import asyncpg
 
 from .errors import LeashByteError
 from .run_models import RunCreateRequest
+
+logger = logging.getLogger("leashbyte.run_store")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -176,7 +179,12 @@ class RunStore:
                             command_timeout=15,
                             init=self._initialize_connection,
                         )
-                    except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as error:
+                    except (
+                        OSError,
+                        asyncpg.PostgresError,
+                        asyncpg.InterfaceError,
+                        ValueError,
+                    ) as error:
                         raise LeashByteError(
                             503, "run_store_unavailable", "The run store is not available."
                         ) from error
@@ -191,7 +199,7 @@ class RunStore:
                     await connection.execute(SCHEMA)
                 finally:
                     await connection.execute("SELECT pg_advisory_unlock(724197)")
-        except (asyncpg.PostgresError, asyncpg.InterfaceError) as error:
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, ValueError) as error:
             raise LeashByteError(
                 503, "run_store_unavailable", "The run store could not be prepared."
             ) from error
@@ -207,8 +215,12 @@ class RunStore:
             OSError,
             asyncpg.PostgresError,
             asyncpg.InterfaceError,
+            ValueError,
             asyncio.TimeoutError,
-        ):
+        ) as error:
+            # A store that cannot be read looks like one that is still starting.
+            # The type says which; the DSN can hold a password.
+            logger.info("The run store is not ready type=%s", type(error).__name__)
             return False
 
     async def close(self) -> None:

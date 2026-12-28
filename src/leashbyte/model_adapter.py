@@ -85,13 +85,14 @@ def token_usage(input_tokens: int, output_tokens: int) -> dict[str, int]:
     }
 
 
-def attach_usage(error: LeashByteError, usage: dict[str, int]) -> None:
-    """Carry the tokens of one reply on the error it raised.
+def with_usage(error: LeashByteError, usage: dict[str, int]) -> LeashByteError:
+    """Return one error with the tokens of its reply carried on it.
 
-    A reply that fails the action schema still spent its tokens. The worker reads
-    `error.usage` and adds them to the run, so a failed reply is not free.
+    A reply that spends tokens and then fails still spent them. The worker reads
+    `error.usage` and adds them to the run.
     """
     error.usage = usage
+    return error
 
 
 def observation_message(observation: dict) -> str:
@@ -197,16 +198,22 @@ class LocalModel:
                 "model_request_failed",
                 f"The local model endpoint returned HTTP {response.status_code}.",
             )
+        input_tokens = 0
+        output_tokens = 0
         try:
             body = response.json()
-            text = body["choices"][0]["message"]["content"]
-            finish_reason = body["choices"][0].get("finish_reason")
             raw_usage = body.get("usage", {})
             input_tokens = max(0, int(raw_usage.get("prompt_tokens", 0)))
             output_tokens = max(0, int(raw_usage.get("completion_tokens", 0)))
+            choice = body["choices"][0]
+            text = choice["message"]["content"]
+            finish_reason = choice.get("finish_reason")
         except (ValueError, KeyError, IndexError, TypeError) as error:
-            raise LeashByteError(
-                502, "invalid_model_response", "The local model returned an invalid response."
+            raise with_usage(
+                LeashByteError(
+                    502, "invalid_model_response", "The local model returned an invalid response."
+                ),
+                token_usage(input_tokens, output_tokens),
             ) from error
         usage = token_usage(input_tokens, output_tokens)
         try:
@@ -214,7 +221,7 @@ class LocalModel:
                 text, finish_reason if isinstance(finish_reason, str) else None
             )
         except LeashByteError as error:
-            attach_usage(error, usage)
+            with_usage(error, usage)
             raise
         return ModelDecision(action, usage)
 
@@ -262,15 +269,18 @@ class ClaudeModel:
             raise LeashByteError(
                 502, "model_unavailable", "The Claude API did not answer."
             ) from error
+        usage = token_usage(response.usage.input_tokens, response.usage.output_tokens)
         text = next((block.text for block in response.content if block.type == "text"), None)
         if text is None:
-            raise LeashByteError(
-                502, "invalid_model_response", "Claude returned no structured action."
+            raise with_usage(
+                LeashByteError(
+                    502, "invalid_model_response", "Claude returned no structured action."
+                ),
+                usage,
             )
-        usage = token_usage(response.usage.input_tokens, response.usage.output_tokens)
         try:
             action = parse_action_text(text, response.stop_reason)
         except LeashByteError as error:
-            attach_usage(error, usage)
+            with_usage(error, usage)
             raise
         return ModelDecision(action, usage)

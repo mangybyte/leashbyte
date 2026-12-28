@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import asyncpg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -495,7 +496,8 @@ def test_the_clamp_takes_float_and_string_forms_and_reads_the_field_bounds() -> 
     assert wait_with("5000.0") == 2000
     assert wait_with("5000.9") == 2000
     assert wait_with('"10"') == 50
-    assert wait_with(" 300 ") == 300
+    assert wait_with('"5000.9"') == 2000
+    assert wait_with('" 300 "') == 300
     with pytest.raises(LeashByteError):
         wait_with('"soon"')
 
@@ -743,3 +745,36 @@ async def test_an_unusable_run_store_reads_as_not_ready(tmp_path: Path) -> None:
     refused = RunStore("postgres://user:pw@127.0.0.1:1/db", ArtifactStore(tmp_path / "runs2"))
     assert await refused.ready() is False
     assert refused.pool is None
+
+
+async def test_initialize_reports_a_connection_that_dies_as_unavailable(tmp_path: Path) -> None:
+    store = RunStore("nonsense", ArtifactStore(tmp_path / "runs"))
+
+    class DeadPool:
+        def acquire(self):
+            raise asyncpg.InterfaceError("pool is closed")
+
+    async def dead_connect() -> DeadPool:
+        return DeadPool()
+
+    store.connect = dead_connect
+    with pytest.raises(LeashByteError) as failed:
+        await store.initialize()
+    assert failed.value.code == "run_store_unavailable"
+
+
+async def test_a_claude_reply_with_no_text_still_counts_its_tokens() -> None:
+    model = ClaudeModel(api_key="test-only-key")
+
+    async def create(**kwargs):
+        return SimpleNamespace(
+            content=[],
+            usage=SimpleNamespace(input_tokens=5, output_tokens=3),
+            stop_reason="end_turn",
+        )
+
+    model.client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    with pytest.raises(LeashByteError) as failed:
+        await model.decide(observation(), 100)
+    assert failed.value.code == "invalid_model_response"
+    assert failed.value.usage == {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}

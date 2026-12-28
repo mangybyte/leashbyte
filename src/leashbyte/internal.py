@@ -54,5 +54,5 @@ async def internal_ready(base_url: str) -> bool:
         async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
             response = await client.get(f"{base_url}/healthz")
             return response.status_code == 200 and response.json().get("status") == "ok"
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, AttributeError):
         return False

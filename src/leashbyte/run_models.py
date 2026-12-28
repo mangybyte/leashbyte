@@ -105,10 +105,14 @@ class AgentAction(BaseModel):
         if value is None or isinstance(value, bool):
             return value
         if isinstance(value, str):
+            text = value.strip()
             try:
-                value = int(value.strip())
+                value = int(text)
             except ValueError:
-                return value
+                try:
+                    value = int(float(text))
+                except (ValueError, OverflowError):
+                    return value
         elif isinstance(value, float):
             try:
                 value = int(value)

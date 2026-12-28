@@ -277,9 +277,19 @@ class AgentWorker:
                         model.decide(observed, requested_output), deadline
                     )
                 except LeashByteError as error:
-                    # A reply that failed the schema still spent its tokens.
-                    add_usage(usage, getattr(error, "usage", None))
-                    await self.store.update_usage(run_id, usage)
+                    # A reply that failed the schema still spent its tokens. A store
+                    # fault here must not replace the fault the run reports.
+                    spent = getattr(error, "usage", None)
+                    if spent:
+                        add_usage(usage, spent)
+                        try:
+                            await self.store.update_usage(run_id, usage)
+                        except Exception as store_error:
+                            logger.error(
+                                "Usage write failed run_id=%s type=%s",
+                                run_id,
+                                type(store_error).__name__,
+                            )
                     raise
                 add_usage(usage, decision.usage)
                 await self.store.update_usage(run_id, usage)
