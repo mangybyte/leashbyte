@@ -19,7 +19,8 @@ Issues = "https://github.com/mangybyte/leashbyte/issues"
 Changelog = "https://github.com/mangybyte/leashbyte/blob/main/CHANGELOG.md"
 
 [build-system]
-requires = ["hatchling"]
+# Pinned to an exact version, so a new hatchling release gets a review before a build uses it.
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]

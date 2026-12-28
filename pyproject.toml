@@ -36,7 +36,8 @@ dev = [
 ]
 
 [build-system]
-requires = ["hatchling"]
+# Pinned to an exact version, so a new hatchling release gets a review before a build uses it.
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project.scripts]
