@@ -12,7 +12,7 @@ IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 # Python's ipaddress calls all three "global", but none is a public web
 # address: Azure's platform service, the retired 6to4 relay anycast, and the
-# old site-local IPv6 prefix. Deny them by name (review L9).
+# old site-local IPv6 prefix. Deny them by name.
 DENIED_V4_NETWORKS = (
     ipaddress.IPv4Network("168.63.129.16/32"),
     ipaddress.IPv4Network("192.88.99.0/24"),

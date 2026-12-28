@@ -171,7 +171,7 @@ The browser layer builds an accessibility snapshot and gives each actionable ele
 
 The page text is the rendered `innerText` of the document body, so it follows the layout and skips elements with `display: none` or `visibility: hidden`. Text hidden in other ways, such as with `opacity: 0`, still comes through, which is one more reason to treat it as untrusted. It covers the whole page, not just the viewport, so scrolling only changes it on pages that load more content as you scroll. Text inside frames isn't included. We collapse runs of spaces and blank lines, then cut the text at 4,000 characters and set `text_truncated` when we cut it. In this release the model can't read past that cut. The marked elements give the model something to act on, and the text gives it something to read: without the text, a model asked about a paragraph or a price only sees link and button names, and it will either give up or guess. The system prompt tells it to answer only from the observation and to fail when the answer isn't there.
 
-The page script reads up to 100,000 characters, and we redact secret values from that before we collapse whitespace and make the 4,000 character cut, the same way as element names. The script runs inside the page, so the server applies the 100,000 limit again rather than trust it. If the script had to cut the text, a secret could sit across that first cut where redaction can't match it, so we also drop a tail as long as the longest form of any secret. The text counts toward the run's token budget like the rest of the observation, and it is stored with each step's observation in the run record. The page title takes the same path: secret values are redacted from it, and we cut it at 300 characters.
+The page script reads up to 100,000 characters, and we redact secret values from that before we collapse whitespace and make the 4,000 character cut, the same way as element names. The script runs inside the page, so the server applies the 100,000 limit again rather than trust it. If the script had to cut the text, a secret could sit across that first cut where redaction can't match it, so we also drop a tail as long as the longest form of any secret. The text counts toward the run's token budget like the rest of the observation, and it is stored with each step's observation in the run record. We redact secret values from the first 2,000 characters of the page title, then cut it at 300 characters.
 
 The model doesn't get screenshots. A text-only local model has to be able to finish a run from the accessibility tree and the page text alone, and that is the case we design for.
 
@@ -269,7 +269,7 @@ Plugins are off by default. A plugin is trusted local code, and installing one i
 People will run LeashByte inside their own networks, next to things that were never meant to be reachable from the internet. So fetch and browser navigation deny these by default:
 
 - Loopback, private, link-local, carrier-grade NAT and unique local addresses.
-- Cloud metadata addresses and internal service names.
+- Cloud metadata addresses, Azure's platform service (168.63.129.16), the retired 6to4 relay anycast range (192.88.99.0/24), the old site-local IPv6 range (fec0::/10), and internal service names.
 - Multicast, broadcast and unspecified addresses.
 - Any scheme other than HTTP and HTTPS.
 - URLs with credentials in them.

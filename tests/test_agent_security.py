@@ -441,9 +441,15 @@ async def test_title_is_redacted_and_bounded() -> None:
     assert observed["title"] == "Account [redacted]"
     assert SECRET not in json.dumps(observed)
 
-    huge = await text_snapshot("First quote", title=("title word " * 40_000) + SECRET)
+    huge = await text_snapshot("First quote", title=SECRET + ("title word " * 40_000))
+    assert huge["title"].startswith("[redacted]")
     assert len(huge["title"]) == TITLE_LIMIT
     assert SECRET not in huge["title"]
+
+    # A secret past the scan cut is dropped with the margin, not shown raw.
+    far = await text_snapshot("First quote", title=("title word " * 40_000) + SECRET)
+    assert len(far["title"]) == TITLE_LIMIT
+    assert SECRET not in far["title"]
 
 
 def test_invalid_model_action_keeps_the_fault_type_only() -> None:
