@@ -13,7 +13,7 @@ LeashByte is pre-alpha. These are the gaps we know about and the work we plan to
 ## Browser and credentials
 
 - The credential-fill form check can be hardened against DOM clobbering, submit-button overrides and scripts that change the form after a fill.
-- After a credential fill, scripts on the allowed site can read the value and send it anywhere. A stricter policy for subresources and frames could narrow this.
+- After a credential fill, scripts on the allowed site can read the value and send it anywhere. A stricter policy for subresources and frames can decrease this risk.
 - The requested-upgrade path in the browser relay needs a review. The normal non-CONNECT path doesn't use it, and WebSockets go through CONNECT.
 - The Chrome container boundary needs a review, since Chrome's own sandbox is off (the container forbids the namespace operations it needs).
 - The agent worker's access to the vault list could be narrower.

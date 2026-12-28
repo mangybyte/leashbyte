@@ -120,15 +120,19 @@ def test_example_placeholders_are_not_live_secrets() -> None:
 
 
 def test_placeholder_dsn_and_search_key_stop_startup() -> None:
-    with pytest.raises(ValidationError, match="example placeholder"):
+    with pytest.raises(ValidationError, match="LEASHBYTE_POSTGRES_PASSWORD"):
         Settings(
+            _env_file=None,
             database_dsn=(
                 "postgresql://leashbyte:replace-with-a-random-postgres-password"
                 "@run-store:5432/leashbyte"
-            )
+            ),
         )
-    with pytest.raises(ValidationError, match="example placeholder"):
-        Settings(searxng_secret_key="replace-with-a-different-random-secret")
+    with pytest.raises(ValidationError, match="LEASHBYTE_SEARXNG_SECRET_KEY"):
+        Settings(
+            _env_file=None,
+            searxng_secret_key="replace-with-a-different-random-secret",
+        )
 
 
 async def test_browser_guard_denies_navigation_and_subresources(monkeypatch) -> None:

@@ -12,6 +12,9 @@ class Settings(BaseSettings):
         env_prefix="LEASHBYTE_",
         env_file=".env",
         extra="ignore",
+        # A validator error would otherwise carry a fragment of a raw setting value,
+        # and a real API key fragment would reach the log.
+        hide_input_in_errors=True,
     )
 
     api_key: SecretStr | None = None
