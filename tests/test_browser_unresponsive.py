@@ -17,8 +17,24 @@ pytestmark = pytest.mark.skipif(
     not Path("/opt/google/chrome/chrome").exists() and shutil.which("google-chrome") is None,
     reason="Google Chrome is not installed.",
 )
+BIG_ROLE_PAGE = '<title>big</title><button role="' + "R" * 5000 + '">x</button>'
+
+
 PAGES = {
     "/ok": "<title>ok</title><p>A normal page.</p>",
+    "/tamper": (
+        "<title>tamper</title><button>Real label</button>"
+        "<script>"
+        "const real = Element.prototype.getAttribute;"
+        "Element.prototype.getAttribute = function(name) {"
+        "  return name === 'role' ? 'LIE' : real.call(this, name);"
+        "};"
+        "Object.defineProperty(HTMLElement.prototype, 'innerText',"
+        " { get() { return 'FAKETEXT'; } });"
+        "</script>"
+    ),
+    "/bigrole": BIG_ROLE_PAGE,
+    "/pop": "<title>pop</title><button onclick=\"window.open('/slow').close()\">Go</button>",
     "/loop": "<title>loop</title><script>while(true){}</script>",
     "/moves": "<title>moves</title><script>setTimeout(()=>location='/slow',500)</script>",
     "/slow": "<title>slow</title>",
@@ -120,3 +136,36 @@ async def test_a_slow_server_does_not_end_the_session(pool, site) -> None:
     await asyncio.sleep(1)
     observed = await pool.snapshot(pool.get(created["id"]))
     assert observed["title"] == "slow"
+
+
+async def test_a_tampered_page_cannot_rewrite_node_names_or_roles(pool, site) -> None:
+    """The node reads go through the protocol and the utility world, not the page."""
+    session = await pool.create("tamper", f"http://{site}/tamper", None, None)
+    snap = await pool.snapshot(pool.sessions[session["id"]])
+    button = next(node for node in snap["nodes"] if node["tag"] == "button")
+    assert button["name"] == "Real label"
+    assert button["role"] == "button"
+    assert "FAKETEXT" not in snap["text"]
+
+
+async def test_a_huge_role_or_type_attribute_is_bounded(pool, site) -> None:
+    session = await pool.create("bigrole", f"http://{site}/bigrole", None, None)
+    snap = await pool.snapshot(pool.sessions[session["id"]])
+    button = next(node for node in snap["nodes"] if node["tag"] == "button")
+    assert button["role"] == "R" * browser.NODE_NAME_LIMIT
+
+
+async def test_a_popup_that_closes_does_not_stall_later_snapshots(pool, site) -> None:
+    """A popup closes before its server answers. Its navigation must not stay in the set."""
+    session = await pool.create("popup", f"http://{site}/pop", None, None)
+    live = pool.sessions[session["id"]]
+    snap = await pool.snapshot(live)
+    mark = next(node["mark"] for node in snap["nodes"] if node["role"] == "button")
+    started = time.monotonic()
+    await pool.act(
+        live, BrowserActionRequest(snapshot_id=snap["snapshot_id"], action="click", mark=mark)
+    )
+    elapsed = time.monotonic() - started
+    # The /slow server answers after 4 s. A leftover navigation would make the
+    # snapshot inside the action wait for it.
+    assert elapsed < 2.5, f"the click and its snapshot took {elapsed:.1f} s"

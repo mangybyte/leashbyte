@@ -40,12 +40,20 @@ from .vault import https_page_origin, placeholder_parts
 logger = logging.getLogger("leashbyte.browser")
 
 USER_AGENT = "LeashByte/0.1 (+https://leashbyte.com)"
-# The model sees at most this much visible page text per observation. The page script
-# reads up to the scan limit, so redaction runs on more text than the model gets.
+# The model sees at most this much visible page text per observation. The read takes
+# up to the scan limit, so redaction runs on more text than the model gets.
 PAGE_TEXT_LIMIT = 4_000
 PAGE_TEXT_SCAN_LIMIT = 100_000
 NODE_NAME_LIMIT = 300
 NODE_NAME_SCAN_LIMIT = 2_000
+# The role a node gets when the page sets no role attribute of its own.
+NODE_TAG_ROLES = {
+    "a": "link",
+    "button": "button",
+    "input": "textbox",
+    "select": "combobox",
+    "textarea": "textbox",
+}
 # A page can keep its main thread busy forever, and Playwright has no time limit of its own
 # for most reads. One read gets PAGE_READ_SECONDS. A whole snapshot makes hundreds of reads,
 # so it has a limit too. A page that goes over either limit loses its browser.
@@ -54,11 +62,6 @@ SNAPSHOT_SECONDS = 20
 # Chrome gets this long to close by itself before we kill it.
 BROWSER_CLOSE_SECONDS = 5
 BROWSER_KILL_SECONDS = 5
-PAGE_TEXT_SCRIPT = """limit => {
-  const body = document.body;
-  const text = body ? String(body.innerText || '') : '';
-  return {text: text.slice(0, limit), cut: text.length > limit};
-}"""
 
 
 class ProfileLease:
@@ -261,6 +264,10 @@ class BrowserPool:
             session = await self.launch(profile, lease, lease_seconds)
         except BaseException:
             await kill_chrome(self.settings.browser_profile_root / profile)
+            # A cancelled launch can leave a Chrome that finishes starting after the
+            # sweep above found nothing yet. Sweep once more after a short wait.
+            await asyncio.sleep(0.25)
+            await kill_chrome(self.settings.browser_profile_root / profile)
             lease.release()
             raise
         finally:
@@ -344,10 +351,24 @@ class BrowserPool:
                 if request.is_navigation_request() and request.frame.parent_frame is None:
                     session.navigations.add(request)
 
+        def page_closed(page: Page) -> None:
+            # A popup that closes before its server answers leaves its navigation in the
+            # set: no response and no requestfailed ever arrives for it. Every later
+            # snapshot would then wait for that entry until its deadline.
+            for request in list(session.navigations):
+                if request.frame is page.main_frame:
+                    session.navigations.discard(request)
+
+        def hook_page(page: Page) -> None:
+            page.on("close", page_closed)
+
         context.on("close", release_closed_context)
         context.on("request", navigation_started)
         context.on("response", lambda response: session.navigations.discard(response.request))
         context.on("requestfailed", lambda request: session.navigations.discard(request))
+        context.on("page", hook_page)
+        for page in context.pages:
+            hook_page(page)
         return session
 
     @staticmethod
@@ -516,12 +537,19 @@ class BrowserPool:
         finally:
             task.cancel()
 
-    async def snapshot(self, session: Session) -> dict:
-        # A script can send the page to a slow server after the action is done. Reads get no
-        # answer until that server responds, so wait here, where it doesn't count as a hang.
+    async def await_navigations(self, session: Session) -> None:
+        """Wait for the main-frame navigations the page started, up to the limit.
+
+        A script can send the page to a slow server after the action is done. Reads get
+        no answer until that server responds, so callers wait here, where the wait does
+        not count as a hang.
+        """
         deadline = time.monotonic() + self.settings.browser_navigation_timeout_seconds
         while session.navigations and not session.closed and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.05)
+
+    async def snapshot(self, session: Session) -> dict:
+        await self.await_navigations(session)
         async with self.page_limit(session, SNAPSHOT_SECONDS):
             return await self.read_page(session)
 
@@ -536,55 +564,72 @@ class BrowserPool:
         for element in elements[:200]:
             try:
                 async with self.page_limit(session, PAGE_READ_SECONDS):
-                    if not await element.is_visible() or not await element.is_enabled():
-                        continue
-                    details = await element.evaluate(
-                        """(element, limit) => {
-                          const tag = element.tagName.toLowerCase();
-                          const text = String(
-                            element.getAttribute('aria-label') || element.innerText ||
-                            element.getAttribute('placeholder') ||
-                            element.getAttribute('name') || ''
-                          );
-                          const roles = {
-                            a: 'link', button: 'button', input: 'textbox',
-                            select: 'combobox', textarea: 'textbox'
-                          };
-                          return {
-                            tag,
-                            role: element.getAttribute('role') || (roles[tag] || tag),
-                            name: text.slice(0, limit),
-                            name_cut: text.length > limit,
-                            input_type: tag === 'input' ? element.type : null
-                          };
-                        }""",
-                        NODE_NAME_SCAN_LIMIT,
+                    # These reads go through the Playwright protocol and its utility
+                    # world, so a page cannot rewrite or stall them beyond the read
+                    # limit. The tag is the one main-world read: it only feeds the
+                    # role fallback, and a page that rewrites Element.prototype.tagName
+                    # changes just that fallback.
+                    (
+                        visible,
+                        enabled,
+                        tag,
+                        aria,
+                        inner,
+                        placeholder,
+                        name_attr,
+                        role_attr,
+                        type_attr,
+                    ) = await asyncio.gather(
+                        element.is_visible(),
+                        element.is_enabled(),
+                        element.evaluate("e => e.tagName.toLowerCase()"),
+                        element.get_attribute("aria-label"),
+                        element.inner_text(),
+                        element.get_attribute("placeholder"),
+                        element.get_attribute("name"),
+                        element.get_attribute("role"),
+                        element.get_attribute("type"),
                     )
+                    if not visible or not enabled:
+                        continue
+                    text = aria or inner or placeholder or name_attr or ""
+                    role = role_attr or NODE_TAG_ROLES.get(tag, tag)
+                    input_type = (type_attr or "text") if tag == "input" else None
                 name, _ = self.bounded_redact(
-                    session,
-                    details.pop("name", ""),
-                    details.pop("name_cut", False) is True,
-                    NODE_NAME_LIMIT,
-                    NODE_NAME_SCAN_LIMIT,
+                    session, text, False, NODE_NAME_LIMIT, NODE_NAME_SCAN_LIMIT
                 )
+                role, _ = self.bounded_redact(
+                    session, role, False, NODE_NAME_LIMIT, NODE_NAME_SCAN_LIMIT
+                )
+                if input_type is not None:
+                    input_type, _ = self.bounded_redact(
+                        session, input_type, False, NODE_NAME_LIMIT, NODE_NAME_SCAN_LIMIT
+                    )
                 mark = len(marks) + 1
                 marks[mark] = element
-                nodes.append({"mark": mark, **details, "name": name})
+                nodes.append(
+                    {
+                        "mark": mark,
+                        "tag": tag,
+                        "role": role,
+                        "input_type": input_type,
+                        "name": name,
+                    }
+                )
             except PlaywrightError:
                 continue
+        raw_text = ""
         try:
             async with self.page_limit(session, PAGE_READ_SECONDS):
-                page_text = await page.evaluate(PAGE_TEXT_SCRIPT, PAGE_TEXT_SCAN_LIMIT)
+                body = page.locator("body")
+                if await body.count():
+                    # inner_text() runs in the utility world: the page cannot rewrite
+                    # what it returns, and a stalled page hits the read limit.
+                    raw_text = await body.inner_text()
         except PlaywrightError:
-            page_text = {}
-        if not isinstance(page_text, dict):
-            page_text = {}
+            raw_text = ""
         text, text_truncated = self.bounded_redact(
-            session,
-            page_text.get("text"),
-            page_text.get("cut") is True,
-            PAGE_TEXT_LIMIT,
-            PAGE_TEXT_SCAN_LIMIT,
+            session, raw_text, False, PAGE_TEXT_LIMIT, PAGE_TEXT_SCAN_LIMIT
         )
         async with self.page_limit(session, PAGE_READ_SECONDS):
             title = await page.title()
@@ -730,6 +775,9 @@ class BrowserPool:
         origin = https_page_origin(page_url)
 
         async def check_target() -> None:
+            # A navigation that is still pending blocks the page read below, so wait
+            # for it here instead of losing the session to the read limit.
+            await self.await_navigations(session)
             async with self.page_limit(session, PAGE_READ_SECONDS):
                 target = await element.evaluate(
                     """element => ({
@@ -858,7 +906,8 @@ class BrowserPool:
             url = matches[0]["webSocketDebuggerUrl"]
             if not urlsplit(url).path.startswith("/devtools/page/"):
                 raise ValueError
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as error:
+            # A session that closes at this moment has no pages left to match.
             raise LeashByteError(
                 503, "cdp_unavailable", "Chrome page debugging is not available."
             ) from error

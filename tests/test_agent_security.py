@@ -353,7 +353,7 @@ def test_claude_run_model_is_fixed() -> None:
 
 
 class TextPage:
-    """A page double that returns visible text the way the page script does."""
+    """A page double that returns visible text the way the utility-world read does."""
 
     def __init__(self, text: str) -> None:
         self.text = text
@@ -362,9 +362,15 @@ class TextPage:
     async def query_selector_all(self, selector: str) -> list:
         return []
 
-    async def evaluate(self, script: str, limit: int) -> dict:
-        assert limit == PAGE_TEXT_SCAN_LIMIT
-        return {"text": self.text[:limit], "cut": len(self.text) > limit}
+    def locator(self, selector: str) -> "TextPage":
+        assert selector == "body"
+        return self
+
+    async def count(self) -> int:
+        return 1
+
+    async def inner_text(self) -> str:
+        return self.text
 
     async def title(self) -> str:
         return f"Account {SECRET}"

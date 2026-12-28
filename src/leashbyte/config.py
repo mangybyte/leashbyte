@@ -80,6 +80,13 @@ class Settings(BaseSettings):
     def empty_file_is_unset(cls, value):
         return value or None
 
+    @field_validator("browser_profile_root")
+    @classmethod
+    def profile_root_is_absolute(cls, value: Path) -> Path:
+        # A relative root can hide Chrome from the kill sweep: the running browser does
+        # not carry the same string in its command line. Make the root absolute once.
+        return value.resolve()
+
     @model_validator(mode="after")
     def connect_timeout_fits_total_timeout(self) -> "Settings":
         if self.fetch_connect_timeout_seconds > self.fetch_timeout_seconds:

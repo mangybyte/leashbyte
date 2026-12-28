@@ -408,9 +408,128 @@ async def test_screenshot_waits_for_the_fill_session_lock() -> None:
     assert caught.value.code == "screenshot_redaction_active"
 
 
+async def test_fill_waits_for_a_pending_navigation(monkeypatch, tmp_path) -> None:
+    """A navigation that is still pending must not cost the session to the read limit."""
+    from leashbyte import browser as browser_module
+
+    monkeypatch.setattr(browser_module, "PAGE_READ_SECONDS", 0.3, raising=False)
+
+    async def answer(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        lines = [line for line in head.split(b"\r\n") if b": " in line]
+        length = 0
+        for line in lines:
+            name, _, value = line.partition(b": ")
+            if name == b"Content-Length":
+                length = int(value)
+        await reader.readexactly(length)
+        body = b'{"value": "controlled-secret"}'
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            b"Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body)
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    pool = BrowserPool(
+        Settings(
+            _env_file=None,
+            api_key="test-only-key",
+            respect_robots=False,
+            fetch_min_host_interval_seconds=0,
+            vault_resolve_key="resolve-key",
+            vault_base_url=f"http://127.0.0.1:{port}",
+            browser_profile_root=tmp_path / "profiles",
+        )
+    )
+
+    gate = asyncio.Event()
+    filled: list[str] = []
+    frame = SimpleNamespace(parent_frame=None, url="https://shop.example/login")
+
+    class StallInput:
+        async def owner_frame(self):
+            return frame
+
+        async def evaluate(self, script):
+            # The page read blocks until the navigation answers, as a real one does.
+            await gate.wait()
+            return {"tag": "input", "type": "password", "form_action": ""}
+
+        async def fill(self, value):
+            filled.append(value)
+
+    async def answer_page() -> None:
+        await asyncio.sleep(0.5)
+        session.navigations.clear()
+        gate.set()
+
+    async def close_context() -> None:
+        return None
+
+    session = SimpleNamespace(
+        id="fill-session",
+        cdp_issued=False,
+        navigations={"pending-navigation"},
+        closed=False,
+        expires_at=time.time() + 900,
+        redactions=[],
+        lease=SimpleNamespace(release=lambda: None),
+        context=SimpleNamespace(close=close_context, pages=[]),
+    )
+    release = asyncio.create_task(answer_page())
+    try:
+        await pool.fill_secret(session, StallInput(), "{{credential:shop.password}}")
+    finally:
+        release.cancel()
+        server.close()
+    assert filled == ["controlled-secret"]
+
+
+async def test_debugger_url_maps_a_closed_session_to_cdp_unavailable(tmp_path) -> None:
+    async def answer(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        body = (
+            b'[{"type":"page","url":"https://shop.example/",'
+            b'"webSocketDebuggerUrl":"https://shop.example/devtools/page/1"}]'
+        )
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            b"Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body)
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    profile = tmp_path / "profiles" / "shop"
+    profile.mkdir(parents=True)
+    (profile / "DevToolsActivePort").write_text(f"{port}\n", encoding="ascii")
+    pool = BrowserPool(Settings(_env_file=None, browser_profile_root=tmp_path / "profiles"))
+    session = SimpleNamespace(profile="shop", context=SimpleNamespace(pages=[]))
+    with pytest.raises(LeashByteError) as caught:
+        await pool.debugger_url(session)
+    assert caught.value.code == "cdp_unavailable"
+    server.close()
+
+
+def test_a_relative_profile_root_becomes_absolute() -> None:
+    """A relative root hides Chrome from the kill sweep: the command line differs."""
+    assert Settings(
+        _env_file=None, browser_profile_root="rel/profiles"
+    ).browser_profile_root.is_absolute()
+
+
 async def test_fill_requires_a_main_frame_password_input() -> None:
     pool = BrowserPool(settings())
-    session = SimpleNamespace(cdp_issued=False)
+    session = SimpleNamespace(
+        cdp_issued=False,
+        navigations=set(),
+        closed=False,
+        expires_at=time.time() + 900,
+    )
     frame = SimpleNamespace(parent_frame=object(), url="https://shop.example/login")
 
     async def owner_frame():
