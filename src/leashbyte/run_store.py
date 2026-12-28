@@ -199,7 +199,7 @@ class RunStore:
                     await connection.execute(SCHEMA)
                 finally:
                     await connection.execute("SELECT pg_advisory_unlock(724197)")
-        except (asyncpg.PostgresError, asyncpg.InterfaceError, ValueError) as error:
+        except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError, ValueError) as error:
             raise LeashByteError(
                 503, "run_store_unavailable", "The run store could not be prepared."
             ) from error
@@ -219,8 +219,14 @@ class RunStore:
             asyncio.TimeoutError,
         ) as error:
             # A store that cannot be read looks like one that is still starting.
-            # The type says which; the DSN can hold a password.
-            logger.info("The run store is not ready type=%s", type(error).__name__)
+            # `connect` wraps its own fault, so the cause names the real one.
+            # The DSN can hold a password, so it stays out of the log.
+            cause = error.__cause__ or error
+            logger.info(
+                "The run store is not ready type=%s cause=%s",
+                type(error).__name__,
+                type(cause).__name__,
+            )
             return False
 
     async def close(self) -> None:

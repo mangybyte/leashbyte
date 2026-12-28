@@ -778,3 +778,32 @@ async def test_a_claude_reply_with_no_text_still_counts_its_tokens() -> None:
         await model.decide(observation(), 100)
     assert failed.value.code == "invalid_model_response"
     assert failed.value.usage == {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}
+
+
+async def test_a_local_reply_that_is_not_an_object_reports_an_invalid_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return []
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            return None
+
+        async def __aenter__(self) -> "FakeClient":
+            return self
+
+        async def __aexit__(self, *exc) -> bool:
+            return False
+
+        async def post(self, url, **kwargs) -> FakeResponse:
+            return FakeResponse()
+
+    monkeypatch.setattr(model_adapter_module.httpx, "AsyncClient", FakeClient)
+    model = LocalModel("http://model.invalid/v1", "controlled-model", timeout=1)
+    with pytest.raises(LeashByteError) as failed:
+        await model.decide(observation(), 100)
+    assert failed.value.code == "invalid_model_response"

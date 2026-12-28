@@ -202,13 +202,22 @@ class LocalModel:
         output_tokens = 0
         try:
             body = response.json()
-            raw_usage = body.get("usage", {})
+            # A body that is not an object, a null usage and a token count too
+            # large for an int all read as one invalid response.
+            raw_usage = body.get("usage") or {}
             input_tokens = max(0, int(raw_usage.get("prompt_tokens", 0)))
             output_tokens = max(0, int(raw_usage.get("completion_tokens", 0)))
             choice = body["choices"][0]
             text = choice["message"]["content"]
             finish_reason = choice.get("finish_reason")
-        except (ValueError, KeyError, IndexError, TypeError) as error:
+        except (
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+        ) as error:
             raise with_usage(
                 LeashByteError(
                     502, "invalid_model_response", "The local model returned an invalid response."
