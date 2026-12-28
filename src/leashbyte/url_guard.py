@@ -10,6 +10,15 @@ from .errors import LeashByteError
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
+# Python's ipaddress calls all three "global", but none is a public web
+# address: Azure's platform service, the retired 6to4 relay anycast, and the
+# old site-local IPv6 prefix. Deny them by name (review L9).
+DENIED_V4_NETWORKS = (
+    ipaddress.IPv4Network("168.63.129.16/32"),
+    ipaddress.IPv4Network("192.88.99.0/24"),
+)
+DENIED_V6_NETWORK = ipaddress.IPv6Network("fec0::/10")
+
 
 @dataclass(frozen=True)
 class Target:
@@ -32,6 +41,12 @@ def denied_address(address: IPAddress) -> bool:
         if address in ipaddress.IPv6Network("64:ff9b::/96"):
             return denied_address(ipaddress.IPv4Address(address.packed[-4:]))
     if address == ipaddress.IPv4Address("255.255.255.255"):
+        return True
+    if isinstance(address, ipaddress.IPv4Address) and any(
+        address in network for network in DENIED_V4_NETWORKS
+    ):
+        return True
+    if isinstance(address, ipaddress.IPv6Address) and address in DENIED_V6_NETWORK:
         return True
     return (
         not address.is_global

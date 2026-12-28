@@ -101,6 +101,16 @@ def test_nat64_cannot_hide_a_private_ipv4_destination() -> None:
     assert not denied_address(ipaddress.ip_address("64:ff9b::93.184.216.34"))
 
 
+def test_special_addresses_are_denied_by_name() -> None:
+    # Azure platform service, the retired 6to4 relay anycast, the old
+    # site-local IPv6 prefix: "global" in Python, not public web addresses.
+    assert denied_address(ipaddress.ip_address("168.63.129.16"))
+    assert denied_address(ipaddress.ip_address("192.88.99.1"))
+    assert denied_address(ipaddress.ip_address("fec0::1"))
+    assert denied_address(ipaddress.ip_address("::ffff:168.63.129.16"))
+    assert not denied_address(ipaddress.ip_address("8.8.8.8"))
+
+
 def test_example_placeholders_are_not_live_secrets() -> None:
     configured = Settings(api_key="replace-with-a-random-api-key")
     with pytest.raises(RuntimeError, match="Replace the example placeholder"):

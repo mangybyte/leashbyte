@@ -10,7 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from leashbyte.agent_worker import AgentWorker, validate_action
-from leashbyte.browser import PAGE_TEXT_LIMIT, PAGE_TEXT_SCAN_LIMIT, BrowserPool
+from leashbyte.browser import (
+    PAGE_TEXT_LIMIT,
+    PAGE_TEXT_SCAN_LIMIT,
+    TITLE_LIMIT,
+    BrowserPool,
+)
 from leashbyte.config import Settings
 from leashbyte.errors import LeashByteError
 from leashbyte.main import create_app
@@ -355,8 +360,9 @@ def test_claude_run_model_is_fixed() -> None:
 class TextPage:
     """A page double that returns visible text the way the utility-world read does."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, title: str | None = None) -> None:
         self.text = text
+        self._title = title
         self.url = f"https://fixture.internal/?token={SECRET}"
 
     async def query_selector_all(self, selector: str) -> list:
@@ -377,13 +383,13 @@ class TextPage:
         return self.text
 
     async def title(self) -> str:
-        return f"Account {SECRET}"
+        return self._title if self._title is not None else f"Account {SECRET}"
 
 
-async def text_snapshot(text: str) -> dict:
+async def text_snapshot(text: str, title: str | None = None) -> dict:
     session = SimpleNamespace(
         id="session",
-        context=SimpleNamespace(pages=[TextPage(text)]),
+        context=SimpleNamespace(pages=[TextPage(text, title)]),
         redactions=[SECRET],
         navigations=set(),
         marks={},
@@ -428,6 +434,16 @@ async def test_page_text_is_redacted_bounded_and_counted() -> None:
     assert AgentWorker.output_token_allowance(with_text, 3000) < AgentWorker.output_token_allowance(
         without_text, 3000
     )
+
+
+async def test_title_is_redacted_and_bounded() -> None:
+    observed = await text_snapshot("First quote")
+    assert observed["title"] == "Account [redacted]"
+    assert SECRET not in json.dumps(observed)
+
+    huge = await text_snapshot("First quote", title=("title word " * 40_000) + SECRET)
+    assert len(huge["title"]) == TITLE_LIMIT
+    assert SECRET not in huge["title"]
 
 
 def test_invalid_model_action_keeps_the_fault_type_only() -> None:

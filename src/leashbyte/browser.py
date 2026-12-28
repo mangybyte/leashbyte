@@ -46,6 +46,8 @@ PAGE_TEXT_LIMIT = 4_000
 PAGE_TEXT_SCAN_LIMIT = 100_000
 NODE_NAME_LIMIT = 300
 NODE_NAME_SCAN_LIMIT = 2_000
+TITLE_LIMIT = 300
+TITLE_SCAN_LIMIT = 2_000
 # The input types the HTML standard defines. An unknown type reads as text, as the
 # browser's own type property does.
 INPUT_TYPES = frozenset(
@@ -674,6 +676,9 @@ class BrowserPool:
         )
         async with self.page_limit(session, PAGE_READ_SECONDS):
             title = await page.title()
+        title_text, _ = self.bounded_redact(
+            session, title, False, TITLE_LIMIT, TITLE_SCAN_LIMIT
+        )
         session.page = page
         session.marks = marks
         session.latest_snapshot = uuid.uuid4().hex
@@ -681,7 +686,7 @@ class BrowserPool:
             "session_id": session.id,
             "snapshot_id": session.latest_snapshot,
             "url": self.redact(session, page.url),
-            "title": self.redact(session, title),
+            "title": title_text,
             "nodes": nodes,
             "text": text,
             "text_truncated": text_truncated,
