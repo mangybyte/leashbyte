@@ -3,12 +3,15 @@
 import asyncio
 import json
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+import leashbyte.agent_worker as worker_module
+import leashbyte.model_adapter as model_adapter_module
 from leashbyte.agent_worker import AgentWorker, validate_action
 from leashbyte.browser import (
     PAGE_TEXT_LIMIT,
@@ -27,8 +30,8 @@ from leashbyte.model_adapter import (
     parse_action_text,
 )
 from leashbyte.model_relay import source_allowed
-from leashbyte.run_models import AgentAction, RunCreateRequest
-from leashbyte.run_store import ArtifactStore
+from leashbyte.run_models import CLAMP_BOUNDS, AgentAction, RunCreateRequest
+from leashbyte.run_store import ArtifactStore, RunStore
 
 SECRET = "throwaway-only-secret-7f3a"  # noqa: S105 - synthetic marker, not a credential
 RUN_ID = "a" * 32
@@ -476,3 +479,267 @@ def test_invalid_model_action_keeps_the_fault_type_only() -> None:
     with pytest.raises(LeashByteError) as truncated:
         parse_action_text('{"action":"done","result":"cut', "max_tokens")
     assert "json_invalid, stop reason max_tokens" in truncated.value.message
+
+
+def test_the_clamp_takes_float_and_string_forms_and_reads_the_field_bounds() -> None:
+    # The bounds live in the Field declarations and the schema, in one place.
+    assert CLAMP_BOUNDS["wait_ms"] == (50, 2000)
+    assert CLAMP_BOUNDS["x"] == (-10_000, 10_000)
+    assert CLAMP_BOUNDS["y"] == (-10_000, 10_000)
+
+    def wait_with(raw: str) -> int:
+        reply = '{"action":"wait","snapshot_id":"snapshot-1","wait_ms":' + raw + "}"
+        return parse_action_text(reply).wait_ms
+
+    assert wait_with("5000") == 2000
+    assert wait_with("5000.0") == 2000
+    assert wait_with("5000.9") == 2000
+    assert wait_with('"10"') == 50
+    assert wait_with(" 300 ") == 300
+    with pytest.raises(LeashByteError):
+        wait_with('"soon"')
+
+    offsets = parse_action_text(
+        '{"action":"click","snapshot_id":"snapshot-1","mark":1,"x":"99999","y":-99999.5}'
+    )
+    assert (offsets.x, offsets.y) == (10_000, -10_000)
+
+
+class UsageStore:
+    """The run store calls one controlled run makes, recorded in order."""
+
+    def __init__(self) -> None:
+        self.usage_writes: list[dict] = []
+        self.finished: list[tuple] = []
+
+    async def raw(self, run_id: str) -> dict:
+        return {
+            "goal": "Controlled goal",
+            "profile": "agent",
+            "start_url": "https://fixture.internal/login",
+            "cancel_requested": False,
+            "cancellation_reason": None,
+            "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "navigations": 0},
+            "policy": {
+                "allowed_origins": ["https://fixture.internal"],
+                "credential_aliases": [],
+                "limits": {
+                    "steps": 3,
+                    "elapsed_seconds": 60,
+                    "tokens": 1000,
+                    "navigations": 2,
+                    "artifact_bytes": 1000,
+                },
+            },
+        }
+
+    async def steps(self, run_id: str) -> list:
+        return []
+
+    async def heartbeat(self, run_id: str) -> None:
+        return None
+
+    async def set_session(self, run_id: str, session_id: str) -> None:
+        return None
+
+    async def update_usage(self, run_id: str, usage: dict) -> None:
+        self.usage_writes.append(dict(usage))
+
+    async def add_step(self, run_id: str, number: int, action: dict, *rest) -> None:
+        return None
+
+    async def add_artifact(self, run_id: str, name: str, content_type: str, content, limit: int):
+        return None
+
+    async def finish(self, run_id: str, state: str, result, error, reason) -> None:
+        self.finished.append((state, error))
+
+
+async def test_a_reply_that_fails_the_schema_still_counts_its_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict:
+            return {
+                "choices": [{"message": {"content": "not json"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 7},
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            return None
+
+        async def __aenter__(self) -> "FakeClient":
+            return self
+
+        async def __aexit__(self, *exc) -> bool:
+            return False
+
+        async def post(self, url, **kwargs) -> FakeResponse:
+            return FakeResponse()
+
+    monkeypatch.setattr(model_adapter_module.httpx, "AsyncClient", FakeClient)
+    store = UsageStore()
+    settings = Settings(api_key="test-only-key")
+    worker = AgentWorker(settings, store)
+    snapshot = {
+        "id": "session-1",
+        "snapshot_id": "snapshot-1",
+        "url": "https://fixture.internal/login",
+        "title": "Sign in",
+        "nodes": [],
+        "text": "",
+    }
+
+    async def fake_browser(method: str, path: str, payload: dict | None = None):
+        if method == "POST":
+            return {
+                "id": "session-1",
+                "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            }
+        return snapshot
+
+    async def fake_credentials() -> list:
+        return []
+
+    worker.credentials = fake_credentials
+    worker.browser = fake_browser
+    worker.model_for = lambda run: LocalModel(
+        "http://model.invalid/v1", "controlled-model", timeout=1
+    )
+
+    await worker.execute({"id": RUN_ID})
+
+    # The tokens of the rejected reply reach the run, and the run still fails.
+    assert store.usage_writes == [
+        {"input_tokens": 11, "output_tokens": 7, "total_tokens": 18, "navigations": 0}
+    ]
+    assert len(store.finished) == 1
+    state, message = store.finished[0]
+    assert state == "failed"
+    assert "json_invalid" in message
+
+
+class StartupStore:
+    """Records the order of the calls the worker makes at start."""
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    async def initialize(self) -> None:
+        self.events.append("initialize")
+
+    async def connect(self):
+        self.events.append("connect")
+        connection = SimpleNamespace(fetch=_nothing, execute=_nothing)
+        return SimpleNamespace(acquire=lambda: _Acquire(connection))
+
+    async def claim(self):
+        self.events.append("claim")
+        return None
+
+
+async def _nothing(*args, **kwargs):
+    return []
+
+
+class _Acquire:
+    def __init__(self, connection) -> None:
+        self.connection = connection
+
+    async def __aenter__(self):
+        return self.connection
+
+    async def __aexit__(self, *exc) -> bool:
+        return False
+
+
+async def test_worker_waits_for_the_services_before_its_first_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def ready(base_url: str) -> bool:
+        return True
+
+    monkeypatch.setattr(worker_module, "internal_ready", ready)
+    store = StartupStore()
+
+    async def recorded_wait(self) -> None:
+        store.events.append("wait_for_services")
+
+    monkeypatch.setattr(AgentWorker, "wait_for_services", recorded_wait)
+
+    class Done(BaseException):
+        pass
+
+    async def sleep_once(seconds: float) -> None:
+        store.events.append("sleep")
+        raise Done
+
+    monkeypatch.setattr(worker_module.asyncio, "sleep", sleep_once)
+    worker = AgentWorker(Settings(api_key="test-only-key"), store)
+    with pytest.raises(Done):
+        await worker.run()
+    assert store.events == ["initialize", "wait_for_services", "connect", "claim", "sleep"]
+
+
+async def test_worker_waits_for_a_service_that_answers_late(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(api_key="test-only-key")
+    worker = AgentWorker(settings, StartupStore())
+    probes = {"vault": 0, "browser-pool": 0}
+
+    async def ready(base_url: str) -> bool:
+        name = "vault" if base_url == settings.vault_base_url else "browser-pool"
+        probes[name] += 1
+        return name == "browser-pool" or probes["vault"] >= 3
+
+    slept: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(worker_module, "internal_ready", ready)
+    monkeypatch.setattr(worker_module.asyncio, "sleep", fake_sleep)
+    await worker.wait_for_services()
+    assert probes == {"vault": 3, "browser-pool": 1}
+    assert slept == [worker_module.SERVICE_PROBE_SECONDS, worker_module.SERVICE_PROBE_SECONDS]
+
+
+async def test_worker_goes_on_when_a_service_never_answers(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = Settings(api_key="test-only-key")
+    worker = AgentWorker(settings, StartupStore())
+    probes = {"vault": 0, "browser-pool": 0}
+
+    async def ready(base_url: str) -> bool:
+        name = "vault" if base_url == settings.vault_base_url else "browser-pool"
+        probes[name] += 1
+        return False
+
+    async def fake_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(worker_module, "internal_ready", ready)
+    monkeypatch.setattr(worker_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(worker_module, "SERVICE_WAIT_SECONDS", 0.05)
+    with caplog.at_level("WARNING", logger="leashbyte.worker"):
+        await worker.wait_for_services()
+    assert probes["vault"] >= 1
+    assert "browser-pool" in caplog.text and "vault" in caplog.text
+
+
+async def test_an_unusable_run_store_reads_as_not_ready(tmp_path: Path) -> None:
+    store = RunStore("nonsense", ArtifactStore(tmp_path / "runs"))
+    assert await store.ready() is False
+    assert store.pool is None
+    with pytest.raises(LeashByteError) as failed:
+        await store.connect()
+    assert failed.value.code == "run_store_unavailable"
+
+    refused = RunStore("postgres://user:pw@127.0.0.1:1/db", ArtifactStore(tmp_path / "runs2"))
+    assert await refused.ready() is False
+    assert refused.pool is None

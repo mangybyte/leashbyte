@@ -10,7 +10,7 @@ from datetime import datetime
 
 from .config import Settings
 from .errors import LeashByteError
-from .internal import internal_request, response_json
+from .internal import internal_ready, internal_request, response_json
 from .model_adapter import ClaudeModel, LocalModel, observation_message
 from .run_models import AgentAction
 from .run_store import RunStore, json_value, utcnow
@@ -18,6 +18,21 @@ from .url_guard import run_origin
 from .vault import https_page_origin, placeholder_parts
 
 logger = logging.getLogger("leashbyte.worker")
+
+
+SERVICE_WAIT_SECONDS = 120.0
+SERVICE_PROBE_SECONDS = 2.0
+
+
+def add_usage(usage: dict, spent: dict | None) -> None:
+    """Add the tokens of one model reply to the run usage.
+
+    Keys the run does not track are ignored. `spent` is None when the reply carried
+    no usage, for example when the model call timed out.
+    """
+    for key, value in (spent or {}).items():
+        if key in usage:
+            usage[key] += value
 
 
 def contains_secret_shaped_text(value: str | None) -> bool:
@@ -257,12 +272,16 @@ class AgentWorker:
                 ]
                 remaining_tokens = policy["limits"]["tokens"] - usage["total_tokens"]
                 requested_output = self.output_token_allowance(observed, remaining_tokens)
-                decision = await self.within_deadline(
-                    model.decide(observed, requested_output), deadline
-                )
-                for key in usage:
-                    if key in decision.usage:
-                        usage[key] += decision.usage[key]
+                try:
+                    decision = await self.within_deadline(
+                        model.decide(observed, requested_output), deadline
+                    )
+                except LeashByteError as error:
+                    # A reply that failed the schema still spent its tokens.
+                    add_usage(usage, getattr(error, "usage", None))
+                    await self.store.update_usage(run_id, usage)
+                    raise
+                add_usage(usage, decision.usage)
                 await self.store.update_usage(run_id, usage)
                 steps += 1
                 action = decision.action
@@ -441,9 +460,33 @@ class AgentWorker:
             else:
                 logger.warning("Claude runs are unavailable: %s", error)
 
+    async def wait_for_services(self) -> None:
+        """Wait for the vault and the browser pool before the first claim.
+
+        A run claimed while either service is still starting fails with a service
+        error. Chrome starts slowly, and a container restart adds backoff, so the
+        worker waits for a bounded time. After that it goes on: a queued run that
+        fails is better than a worker that never claims one.
+        """
+        pending = {
+            "vault": self.settings.vault_base_url,
+            "browser-pool": self.settings.browser_pool_base_url,
+        }
+        deadline = time.monotonic() + SERVICE_WAIT_SECONDS
+        while pending and time.monotonic() < deadline:
+            for name, base_url in list(pending.items()):
+                if await internal_ready(base_url):
+                    del pending[name]
+                    logger.info("Internal service is ready name=%s", name)
+            if pending:
+                await asyncio.sleep(SERVICE_PROBE_SECONDS)
+        for name in sorted(pending):
+            logger.warning("Internal service did not answer name=%s", name)
+
     async def run(self) -> None:
         self.report_claude_key()
         await self.store.initialize()
+        await self.wait_for_services()
         pool = await self.store.connect()
         async with pool.acquire() as connection:
             interrupted = await connection.fetch(

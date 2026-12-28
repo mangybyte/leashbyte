@@ -76,6 +76,24 @@ class ModelDecision:
     usage: dict[str, int]
 
 
+def token_usage(input_tokens: int, output_tokens: int) -> dict[str, int]:
+    """The token counts of one model reply."""
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+    }
+
+
+def attach_usage(error: LeashByteError, usage: dict[str, int]) -> None:
+    """Carry the tokens of one reply on the error it raised.
+
+    A reply that fails the action schema still spent its tokens. The worker reads
+    `error.usage` and adds them to the run, so a failed reply is not free.
+    """
+    error.usage = usage
+
+
 def observation_message(observation: dict) -> str:
     """Serialize only the worker-built observation, never a resolved secret."""
     return json.dumps(
@@ -190,14 +208,15 @@ class LocalModel:
             raise LeashByteError(
                 502, "invalid_model_response", "The local model returned an invalid response."
             ) from error
-        return ModelDecision(
-            parse_action_text(text, finish_reason if isinstance(finish_reason, str) else None),
-            {
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-                "total_tokens": input_tokens + output_tokens,
-            },
-        )
+        usage = token_usage(input_tokens, output_tokens)
+        try:
+            action = parse_action_text(
+                text, finish_reason if isinstance(finish_reason, str) else None
+            )
+        except LeashByteError as error:
+            attach_usage(error, usage)
+            raise
+        return ModelDecision(action, usage)
 
 
 class ClaudeModel:
@@ -248,13 +267,10 @@ class ClaudeModel:
             raise LeashByteError(
                 502, "invalid_model_response", "Claude returned no structured action."
             )
-        input_tokens = response.usage.input_tokens
-        output_tokens = response.usage.output_tokens
-        return ModelDecision(
-            parse_action_text(text, response.stop_reason),
-            {
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-                "total_tokens": input_tokens + output_tokens,
-            },
-        )
+        usage = token_usage(response.usage.input_tokens, response.usage.output_tokens)
+        try:
+            action = parse_action_text(text, response.stop_reason)
+        except LeashByteError as error:
+            attach_usage(error, usage)
+            raise
+        return ModelDecision(action, usage)

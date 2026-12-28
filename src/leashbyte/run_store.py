@@ -176,7 +176,7 @@ class RunStore:
                             command_timeout=15,
                             init=self._initialize_connection,
                         )
-                    except (OSError, asyncpg.PostgresError) as error:
+                    except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as error:
                         raise LeashByteError(
                             503, "run_store_unavailable", "The run store is not available."
                         ) from error
@@ -191,7 +191,7 @@ class RunStore:
                     await connection.execute(SCHEMA)
                 finally:
                     await connection.execute("SELECT pg_advisory_unlock(724197)")
-        except asyncpg.PostgresError as error:
+        except (asyncpg.PostgresError, asyncpg.InterfaceError) as error:
             raise LeashByteError(
                 503, "run_store_unavailable", "The run store could not be prepared."
             ) from error
@@ -202,7 +202,13 @@ class RunStore:
             async with pool.acquire() as connection:
                 await connection.fetchval("SELECT 1")
             return True
-        except (LeashByteError, OSError, asyncpg.PostgresError, asyncio.TimeoutError):
+        except (
+            LeashByteError,
+            OSError,
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            asyncio.TimeoutError,
+        ):
             return False
 
     async def close(self) -> None:

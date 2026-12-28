@@ -17,6 +17,10 @@
 - The page title takes the same path as the page text: we redact secret values from it, and we cut it at 300 characters.
 - The address guard now denies three more destinations that are not public web addresses. They are Azure's platform service (`168.63.129.16`), the retired 6to4 relay anycast range (`192.88.99.0/24`) and the old site-local IPv6 range (`fec0::/10`).
 - An agent run no longer works on a site outside its list of allowed origins. A click on a link to such a site was sent first, and the run only stopped when the worker read the page it landed on. Now a navigation to such a site stops before the request goes out, and a redirect that lands on such a site is sent and then refused. Every refusal names the origin.
+- A model reply that fails the action schema is no longer free. The run keeps the tokens that reply spent, and then it fails with the fault it reported.
+- A wait or a scroll offset that arrives as a float or as a string is clamped like an integer, so `"5000"` and `5000.9` both become 2000. A value that is not a number still fails. The clamp reads its bounds from the field declarations, so one place holds them.
+- The worker now waits for the vault and the browser pool to answer before it claims a run, for up to two minutes. A run queued before a reboot no longer fails while Chrome is still starting. If neither answers in time, the worker says so in its log and claims runs anyway.
+- A run store that cannot be reached, or a database address it cannot read, reports "not ready" instead of raising an error that reaches the client.
 
 ### Changed
 

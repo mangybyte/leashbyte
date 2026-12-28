@@ -68,6 +68,9 @@ class RunCreateRequest(BaseModel):
         return self
 
 
+CLAMPED_FIELDS = ("wait_ms", "x", "y")
+
+
 class AgentAction(BaseModel):
     """The only action shape a model can return."""
 
@@ -88,19 +91,36 @@ class AgentAction(BaseModel):
     result: str | None = Field(default=None, max_length=4000)
     reason: str | None = Field(default=None, max_length=1000)
 
-    @field_validator("wait_ms", "x", "y", mode="before")
+    @field_validator(*CLAMPED_FIELDS, mode="before")
     @classmethod
     def clamp_harmless_numbers(cls, value, info):
         """Clamp waits and scroll offsets.
 
         The Claude schema cannot carry numeric bounds, so a model may ask for a longer
         wait or a larger scroll than we allow. Clamping these is safe: they only change
-        how long we pause or how far we scroll.
+        how long we pause or how far we scroll. A float or a numeric string takes the
+        same route, so a model that sends "500" or 500.0 is clamped like 500. A value
+        that is not a number still fails closed, as the field bounds decide.
         """
-        if isinstance(value, int) and not isinstance(value, bool):
-            low, high = (50, 2000) if info.field_name == "wait_ms" else (-10_000, 10_000)
-            return min(high, max(low, value))
-        return value
+        if value is None or isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            try:
+                value = int(value.strip())
+            except ValueError:
+                return value
+        elif isinstance(value, float):
+            try:
+                value = int(value)
+            except (OverflowError, ValueError):
+                return value
+        elif not isinstance(value, int):
+            return value
+        bounds = CLAMP_BOUNDS.get(info.field_name)
+        if bounds is None:
+            return value
+        low, high = bounds
+        return min(high, max(low, value))
 
     @model_validator(mode="after")
     def secret_placeholder_compatibility(self) -> "AgentAction":
@@ -134,6 +154,29 @@ class AgentAction(BaseModel):
             },
             exclude_none=True,
         )
+
+
+def _clamped_bounds() -> dict[str, tuple[int, int]]:
+    """Read the clamp bounds from the field schema, so one place holds them.
+
+    The `Field` declarations on `AgentAction` are the only source of the bounds. The
+    validator reads them from here, so a bound cannot drift between the schema the
+    model sees and the clamp that applies it.
+    """
+    properties = AgentAction.model_json_schema().get("properties", {})
+    bounds: dict[str, tuple[int, int]] = {}
+    for name in CLAMPED_FIELDS:
+        field = properties.get(name)
+        if (
+            isinstance(field, dict)
+            and isinstance(field.get("minimum"), int)
+            and isinstance(field.get("maximum"), int)
+        ):
+            bounds[name] = (field["minimum"], field["maximum"])
+    return bounds
+
+
+CLAMP_BOUNDS = _clamped_bounds()
 
 
 class CancelRunRequest(BaseModel):
