@@ -623,10 +623,14 @@ class BrowserPool:
                         element.get_attribute("role"),
                         element.get_attribute("type"),
                     )
+                    if not isinstance(tag, str):
+                        # A page that rewrites tagName can return anything. The role
+                        # lookup below needs a string, and the tag is output.
+                        tag = ""
                     text = aria or inner or placeholder or name_attr or ""
                     role = role_attr or NODE_TAG_ROLES.get(tag, tag)
                     if tag == "input":
-                        declared = (type_attr or "").strip().lower()
+                        declared = (type_attr or "").lower()
                         input_type = declared if declared in INPUT_TYPES else "text"
                     else:
                         input_type = None

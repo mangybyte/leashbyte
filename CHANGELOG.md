@@ -7,7 +7,7 @@
 - A page that never answers, such as one with an endless script loop, no longer blocks the browser pool. Page reads had no time limit, and they held the locks that `DELETE`, the lease clean-up and other clients needed, so any site an agent visited could take the pool down until a restart. Now the call returns HTTP 504 with the code `page_unresponsive` after about 10 seconds, and the session is closed. If Chrome doesn't close within 5 seconds, we kill it.
 - `DELETE` and the end of a lease close the browser right away, even while an action is running. That action returns an error.
 - Opening a session no longer makes other clients wait until its start page has loaded.
-- Node names, roles and input types survive a page that rewrites them: the browser reads them through its own protocol instead of the page's scripts. `role` and `input_type` are now bounded and redacted like names.
+- Node names, roles and input types survive a page that rewrites them: the browser reads them through its own protocol instead of the page's scripts. `role` is now bounded and redacted like names, and an input type reads as the browser reads it.
 - A credential fill that starts while a navigation is still pending waits for that navigation, instead of closing the session at the read limit.
 - A CDP connect that lands while the session is closing returns HTTP 503 with the code `cdp_unavailable`, instead of an internal error.
 

@@ -517,6 +517,17 @@ async def test_debugger_url_maps_a_closed_session_to_cdp_unavailable(tmp_path) -
     server.close()
 
 
+def test_a_symlinked_profile_root_keeps_its_own_parent(tmp_path) -> None:
+    """Resolving symlinks would move the parent the vault path is built from."""
+    real = tmp_path / "a" / "b"
+    real.mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    settings = Settings(_env_file=None, browser_profile_root=str(link))
+    assert settings.browser_profile_root == link
+    assert settings.browser_profile_root.parent == tmp_path
+
+
 def test_a_relative_profile_root_becomes_absolute() -> None:
     """A relative root hides Chrome from the kill sweep: the command line differs."""
     assert Settings(

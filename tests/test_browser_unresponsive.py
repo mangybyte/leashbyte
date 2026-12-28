@@ -34,6 +34,12 @@ SVG_PAGE = (
 )
 
 
+TWO_BODY_PAGE = (
+    "<title>two</title><p>Visible text.</p>"
+    '<script>document.documentElement.appendChild(document.createElement("body"))</script>'
+)
+
+
 PAGES = {
     "/ok": "<title>ok</title><p>A normal page.</p>",
     "/tamper": (
@@ -49,6 +55,7 @@ PAGES = {
     ),
     "/bigrole": BIG_ROLE_PAGE,
     "/svg": SVG_PAGE,
+    "/twobody": TWO_BODY_PAGE,
     "/pop": "<title>pop</title><button onclick=\"window.open('/slow').close()\">Go</button>",
     "/loop": "<title>loop</title><script>while(true){}</script>",
     "/moves": "<title>moves</title><script>setTimeout(()=>location='/slow',500)</script>",
@@ -198,3 +205,10 @@ async def test_svg_controls_keep_their_marks(pool, site) -> None:
     assert len(svgs) == 2
     assert svgs[0]["name"] == "Close"
     assert svgs[1]["name"] == ""
+
+
+async def test_a_second_body_element_does_not_blank_the_text(pool, site) -> None:
+    """The page-text read takes the first body, so a second one cannot make it strict."""
+    session = await pool.create("twobody", f"http://{site}/twobody", None, None)
+    snap = await pool.snapshot(pool.sessions[session["id"]])
+    assert "Visible text." in snap["text"]
