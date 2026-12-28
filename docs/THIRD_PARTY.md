@@ -18,14 +18,14 @@ The check fails on a missing, unknown, AGPL or SSPL licence, and on any licence 
 
 The MCP packages use MIT, BSD-3-Clause or Apache-2.0 licences.
 
-Two packages fall outside our Apache-2.0-compatible policy, and we haven't decided yet whether to replace them or keep them as exceptions:
+Two packages fall outside our Apache-2.0-compatible policy. We keep both as recorded exceptions:
 
 | Package | Version | Declared licence | How we use it |
 | --- | --- | --- | --- |
 | `certifi` | 2026.10.23 | MPL-2.0 | Unmodified CA certificate package. |
 | `tld` | 0.13.2 | MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later | Unmodified transitive dependency. |
 
-Neither package's source is copied into the repository. The licence rule in [DESIGN.md](DESIGN.md) doesn't record an exception for them yet, and the decision is tracked in [ROADMAP.md](ROADMAP.md).
+Neither package's source is copied into the repository. [DESIGN.md](DESIGN.md) and [CONTRIBUTING.md](CONTRIBUTING.md) both record the exception, and `scripts/python_licenses.py` holds both names in `EXACT_EXCEPTIONS`.
 
 Python wheels keep their licence files in the installed `dist-info` directories. Playwright also keeps its bundled driver notices, and the Anthropic package keeps its vendored `httpx-aiohttp` notice and licence.
 

@@ -334,7 +334,7 @@ Before a new library goes in, we check its licence again, along with its transit
 
 The licence inventory covers the locked Linux runtime Python environment and all the JavaScript development dependencies. It fails on an unknown, AGPL or SSPL licence, and the reports list every package and version. Container images keep their upstream copyright and licence files.
 
-Two Python packages fall outside the Apache-2.0 and MIT set. `certifi` is MPL-2.0, and `tld` offers MPL-1.1, GPL-2.0-only or LGPL-2.1-or-later. Both are unmodified external packages and none of their source is copied into the repository, but MPL doesn't fit the strict wording of the rule above. We haven't yet decided whether to replace them or record an exception, and the item is open in [ROADMAP.md](ROADMAP.md).
+Two Python packages fall outside the Apache-2.0 and MIT set. `certifi` is MPL-2.0, and `tld` offers MPL-1.1, GPL-2.0-only or LGPL-2.1-or-later. Both are unmodified external packages and none of their source is copied into the repository, but MPL doesn't fit the strict wording of the rule above. We keep both as recorded exceptions, and `scripts/python_licenses.py` holds both names in `EXACT_EXCEPTIONS`, so the check fails if either licence changes.
 
 SearXNG is the only AGPL component. Compose runs the pinned upstream image unchanged and calls it over HTTP, and its licence and source offer stay with that service.
 
