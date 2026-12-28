@@ -607,16 +607,47 @@ class BrowserPool:
             403, "origin_not_allowed", f"{origin} is not on the list of allowed origins."
         )
 
+    def page_outside_list(self, session: Session, url: str) -> str | None:
+        """The origin a page is outside the list for, or None when the list allows it.
+
+        A page that is not an HTTP or HTTPS page, such as about:blank or a Chrome
+        error page, is neither on the list nor off it. An HTTP page whose origin
+        cannot be read is refused, and named by its URL.
+        """
+        if not session.allowed_origins:
+            return None
+        if urlsplit(url).scheme.lower() not in {"http", "https"}:
+            return None
+        try:
+            origin = run_origin(url)
+        except LeashByteError:
+            return url
+        return None if origin in session.allowed_origins else origin
+
+    async def refuse_landing(self, session: Session, origin: str) -> LeashByteError:
+        """Report a page that left the list, and move the page off that site.
+
+        Without the move, every later snapshot would raise the same error, so the
+        client could never take a snapshot ID again and the session would be stuck.
+        """
+        session.refused_origin = None
+        async with self.page_limit(session, PAGE_READ_SECONDS):
+            with suppress(PlaywrightError):
+                await session.context.pages[-1].goto("about:blank")
+        return self.origin_refused(origin)
+
     async def snapshot(self, session: Session) -> dict:
         await self.await_navigations(session)
         async with self.page_limit(session, SNAPSHOT_SECONDS):
             observed = await self.read_page(session)
+        # A refusal the route recorded, and a page that a redirect left outside the
+        # list. Chrome follows a redirect on its own, so the second is read here,
+        # on the raw page URL, and not from the redacted text of the observation.
         refused = session.refused_origin
+        if refused is None:
+            refused = self.page_outside_list(session, session.page.url if session.page else "")
         if refused is not None:
-            # Report the refusal once, with the site it names, then clear it. The next
-            # snapshot reads the page the session is on, whatever that is now.
-            session.refused_origin = None
-            raise self.origin_refused(refused)
+            raise await self.refuse_landing(session, refused)
         return observed
 
     async def read_page(self, session: Session) -> dict:
@@ -774,21 +805,6 @@ class BrowserPool:
         except PlaywrightError:
             return True
 
-    def check_page_origin(self, session: Session, url: str) -> None:
-        """Refuse a page that a navigation left outside the list.
-
-        Chrome follows a redirect and commits the page at its last URL, so the list is
-        read back here. The error names the site the page landed on.
-        """
-        if not session.allowed_origins:
-            return
-        try:
-            origin = run_origin(url)
-        except LeashByteError:
-            return
-        if origin not in session.allowed_origins:
-            raise self.origin_refused(origin)
-
     async def navigate(self, session: Session, raw_url: str) -> None:
         target = await self.guard.resolve(raw_url)
         origin = run_origin(target.url)
@@ -812,11 +828,16 @@ class BrowserPool:
                     timeout=self.settings.browser_navigation_timeout_seconds * 1000,
                 ),
             )
+            # Read the list back before the status of the answer: a redirect that
+            # lands outside the list is a refusal of the list, not a failed page.
+            landed = response.url if response is not None else page.url
+            outside = self.page_outside_list(session, landed)
+            if outside is not None:
+                raise await self.refuse_landing(session, outside)
             if response is not None and response.status >= 400:
                 raise LeashByteError(
                     502, "navigation_failed", f"The destination returned HTTP {response.status}."
                 )
-            self.check_page_origin(session, response.url if response is not None else page.url)
         except PlaywrightError as error:
             refused = session.refused_origin
             if refused is not None:
@@ -880,9 +901,7 @@ class BrowserPool:
                     raise LeashByteError(
                         409, "action_failed", "The marked element did not accept the action."
                     ) from error
-            observed = await self.snapshot(session)
-            self.check_page_origin(session, observed["url"])
-            return observed
+            return await self.snapshot(session)
 
     async def fill_secret(self, session: Session, element: ElementHandle, placeholder: str) -> None:
         if session.cdp_issued:

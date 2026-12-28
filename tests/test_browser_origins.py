@@ -5,7 +5,6 @@ These tests run Chrome.
 
 import asyncio
 import base64
-import gzip
 import shutil
 from pathlib import Path
 
@@ -31,7 +30,6 @@ class Site:
     def __init__(self) -> None:
         self.pages: dict[str, tuple[bytes, str]] = {}
         self.redirects: dict[str, str] = {}
-        self.compressed: set[str] = set()
         self.requests: list[str] = []
         self.origin = ""
         self.allowlist_entry = ""
@@ -50,14 +48,9 @@ class Site:
                 )
             else:
                 body, content_type = self.pages.get(path, (b"", "text/html"))
-                encoding = b""
-                if path in self.compressed:
-                    body = gzip.compress(body)
-                    encoding = b"Content-Encoding: gzip\r\n"
                 writer.write(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: %s\r\n%sConnection: close\r\n"
-                    b"Content-Length: %d\r\n\r\n%s"
-                    % (content_type.encode(), encoding, len(body), body)
+                    b"HTTP/1.1 200 OK\r\nContent-Type: %s\r\nConnection: close\r\n"
+                    b"Content-Length: %d\r\n\r\n%s" % (content_type.encode(), len(body), body)
                 )
             await writer.drain()
             writer.close()
@@ -255,3 +248,28 @@ async def test_an_on_list_redirect_chain_is_delivered(pool, home, other) -> None
     for path in ("/one", "/two", "/final"):
         assert home.requests.count(path) == 1
     assert other.requests == []
+
+
+async def test_a_redirect_reached_by_a_click_is_refused(pool, home, other) -> None:
+    """A click that a redirect carries off the list is refused, and the page moves off it."""
+    home.pages["/"] = page('<title>home</title><a href="/away">Away</a>')
+    home.redirects["/away"] = f"{other.origin}/"
+    other.pages["/"] = page("<title>other</title><p>The off-list text.</p>")
+    session = await open_pool_session(pool, "clickredirect", f"{home.origin}/", [home.origin])
+    observed = await pool.snapshot(session)
+    with pytest.raises(LeashByteError) as caught:
+        await pool.act(
+            session,
+            BrowserActionRequest(
+                action="click",
+                snapshot_id=observed["snapshot_id"],
+                mark=mark_for(observed, "Away"),
+            ),
+        )
+    assert caught.value.code == "origin_not_allowed"
+    assert other.origin in caught.value.message
+    # The page moved off the site the list refuses, so the next snapshot works and
+    # holds none of its text. Without that move the session would be stuck.
+    after = await pool.snapshot(session)
+    assert after["url"] == "about:blank"
+    assert "The off-list text." not in after["text"]

@@ -15,12 +15,12 @@
 - A relative `LEASHBYTE_BROWSER_PROFILE_ROOT` is made absolute when the settings load, so the cleanup that stops Chrome can always see it.
 - The page title takes the same path as the page text: we redact secret values from it, and we cut it at 300 characters.
 - The address guard now denies three more destinations that are not public web addresses. They are Azure's platform service (`168.63.129.16`), the retired 6to4 relay anycast range (`192.88.99.0/24`) and the old site-local IPv6 range (`fec0::/10`).
-- An agent run no longer sends a request to a site outside its list of allowed origins. A click on a link to such a site was sent first, and the run only stopped when the worker read the page it landed on. Now the navigation stops before the request goes out, that site gets nothing from the page, and the run stops with `origin_not_allowed` naming the origin.
+- An agent run no longer works on a site outside its list of allowed origins. A click on a link to such a site was sent first, and the run only stopped when the worker read the page it landed on. Now a navigation to such a site stops before the request goes out, and a redirect that lands on such a site is sent and then refused. Every refusal names the origin.
 
 ### Changed
 
 - A page that blocks its main thread for more than 10 seconds, or that needs more than 20 seconds for a snapshot, now loses its session. Before, the call waited. A server that is slow to respond to a navigation still gets the full navigation timeout.
-- `POST /v1/browser/sessions` takes an `allowed_origins` field. A main-page navigation to an origin outside that list is stopped before the request is sent, and the action that carried it reports `origin_not_allowed` with the origin it refused. A redirect that lands outside the list is refused the same way. Images, scripts and frames are not held to the list. An empty list sets no limit.
+- `POST /v1/browser/sessions` takes an `allowed_origins` field. A main-page navigation to an origin outside that list is stopped before the request is sent, and the action that carried it reports `origin_not_allowed` with the origin it refused. The browser follows a redirect on its own, so a redirect that lands outside the list is sent, and the page is then refused. Images, scripts and frames are not held to the list. An empty list sets no limit.
 
 ## 0.1.4 - 2026-12-04
 
