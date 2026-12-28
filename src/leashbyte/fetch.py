@@ -22,6 +22,8 @@ from .url_guard import Target, URLGuard
 
 USER_AGENT = "LeashByte/0.1 (+https://leashbyte.com)"
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+ROBOTS_TTL_SECONDS = 3600.0
+ROBOTS_CACHE_LIMIT = 1000
 
 
 class PinnedBackend(AnyIOBackend):
@@ -91,8 +93,13 @@ class Fetcher:
         self.guard = URLGuard(settings.allowlist())
         self.semaphore = asyncio.Semaphore(settings.fetch_max_concurrency)
         self.throttle = HostThrottle(settings.fetch_min_host_interval_seconds)
-        self.robots: dict[str, RobotFileParser | None] = {}
-        self.robots_lock = asyncio.Lock()
+        # One lock per origin, so a slow robots.txt fetch delays only its own
+        # site. Each result stores the time it was fetched and is re-fetched
+        # after ROBOTS_TTL_SECONDS. The cache holds at most ROBOTS_CACHE_LIMIT
+        # origins.
+        self.robots: dict[str, tuple[float, RobotFileParser | None]] = {}
+        self.robots_locks_guard = asyncio.Lock()
+        self.robots_locks: dict[str, asyncio.Lock] = {}
 
     async def fetch(
         self, raw_url: str, output_format: str, timeout: float, max_bytes: int
@@ -232,9 +239,12 @@ class Fetcher:
         target = await self.guard.resolve(raw_url)
         parts = urlsplit(target.url)
         origin = f"{parts.scheme}://{parts.netloc}"
-        async with self.robots_lock:
-            if origin in self.robots:
-                parser = self.robots[origin]
+        async with self.robots_locks_guard:
+            origin_lock = self.robots_locks.setdefault(origin, asyncio.Lock())
+        async with origin_lock:
+            cached = self.robots.get(origin)
+            if cached is not None and time.monotonic() - cached[0] < ROBOTS_TTL_SECONDS:
+                parser = cached[1]
             else:
                 parser = None
                 robots_url = f"{origin}/robots.txt"
@@ -256,13 +266,29 @@ class Fetcher:
                         parser = RobotFileParser()
                         parser.set_url(robots_url)
                         parser.parse(downloaded.body.decode("utf-8", errors="replace").splitlines())
-                self.robots[origin] = parser
+                self.robots[origin] = (time.monotonic(), parser)
+                self._evict_robots()
         if parser is not None and not parser.can_fetch(USER_AGENT, target.url):
             raise LeashByteError(
                 403,
                 "robots_denied",
                 "The destination robots.txt rules do not allow this fetch.",
             )
+
+    def _evict_robots(self) -> None:
+        if len(self.robots) <= ROBOTS_CACHE_LIMIT:
+            return
+        now = time.monotonic()
+        expired = [
+            origin
+            for origin, (stored_at, _) in self.robots.items()
+            if now - stored_at >= ROBOTS_TTL_SECONDS
+        ]
+        for origin in expired:
+            del self.robots[origin]
+        while len(self.robots) > ROBOTS_CACHE_LIMIT:
+            oldest = min(self.robots, key=lambda origin: self.robots[origin][0])
+            del self.robots[oldest]
 
     async def process(self, downloaded: Downloaded, output_format: str) -> FetchResponse:
         content_type = downloaded.headers.get("content-type", "")

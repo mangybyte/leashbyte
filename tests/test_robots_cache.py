@@ -1,0 +1,100 @@
+"""Robots cache tests: one slow site must not delay other sites.
+
+Covers finding L10 of the December review: a per-site lock, results kept
+for one hour, and at most 1,000 cached results.
+"""
+
+import asyncio
+import socket
+import time
+from urllib.parse import urlsplit
+
+import httpx
+
+from leashbyte.config import Settings
+from leashbyte.fetch import Downloaded, Fetcher
+
+
+def make_settings(**overrides) -> Settings:
+    values = {
+        "api_key": "test-only-key",
+        "respect_robots": True,
+        "fetch_min_host_interval_seconds": 0,
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def dns_answer(address: str, port: int = 80):
+    return [
+        (
+            socket.AF_INET6 if ":" in address else socket.AF_INET,
+            socket.SOCK_STREAM,
+            6,
+            "",
+            (address, port),
+        )
+    ]
+
+
+def robots_response(url: str) -> Downloaded:
+    return Downloaded(
+        source_url=url,
+        final_url=url,
+        status=200,
+        headers=httpx.Headers({"content-type": "text/plain"}),
+        body=b"User-agent: *\nAllow: /\n",
+    )
+
+
+async def test_a_slow_site_does_not_delay_other_sites(monkeypatch) -> None:
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda host, port, family, kind: dns_answer("93.184.216.34", port)
+    )
+    fetcher = Fetcher(make_settings())
+
+    async def fake_download(url: str, timeout: float, max_bytes: int) -> Downloaded:
+        if urlsplit(url).netloc == "slow.example":
+            await asyncio.sleep(2)
+        return robots_response(url)
+
+    monkeypatch.setattr(fetcher, "download", fake_download)
+
+    slow = asyncio.create_task(fetcher.check_robots("http://slow.example/page", 10, 100_000))
+    await asyncio.sleep(0.05)
+    started = time.monotonic()
+    await fetcher.check_robots("http://fast.example/page", 10, 100_000)
+    elapsed = time.monotonic() - started
+    await slow
+
+    assert elapsed < 1.0, f"the fast site waited {elapsed:.2f} s for the slow site"
+
+
+async def test_cached_results_expire_after_one_hour_and_the_cache_stays_bounded(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda host, port, family, kind: dns_answer("93.184.216.34", port)
+    )
+    fetcher = Fetcher(make_settings())
+    downloads: list[str] = []
+
+    async def fake_download(url: str, timeout: float, max_bytes: int) -> Downloaded:
+        downloads.append(url)
+        return robots_response(url)
+
+    monkeypatch.setattr(fetcher, "download", fake_download)
+
+    await fetcher.check_robots("http://a.example/page", 10, 100_000)
+    await fetcher.check_robots("http://a.example/page", 10, 100_000)
+    assert len(downloads) == 1, "a fresh cached result was downloaded again"
+
+    origin = "http://a.example"
+    stored_at, parser = fetcher.robots[origin]
+    fetcher.robots[origin] = (time.monotonic() - 3601, parser)
+    await fetcher.check_robots("http://a.example/page", 10, 100_000)
+    assert len(downloads) == 2, "an expired result was not downloaded again"
+
+    for i in range(1000):
+        await fetcher.check_robots(f"http://s{i}.example/page", 10, 100_000)
+    assert len(fetcher.robots) <= 1000, "the cache grew past 1,000 results"
