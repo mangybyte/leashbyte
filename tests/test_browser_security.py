@@ -129,8 +129,8 @@ def test_placeholder_dsn_and_search_key_stop_startup() -> None:
                 "@run-store:5432/leashbyte"
             ),
         )
-    # The printed error must not carry the raw value, not even a fragment.
-    assert "replace-with-" not in str(excinfo.value)
+    # The printed error must not carry the raw input, even a fragment of it.
+    assert "input_value" not in str(excinfo.value)
     with pytest.raises(ValidationError, match="LEASHBYTE_SEARXNG_SECRET_KEY"):
         Settings(
             _env_file=None,
@@ -144,7 +144,7 @@ def test_api_service_carries_the_search_key() -> None:
         encoding="utf-8"
     )
     api_block = compose.split("  api:\n", 1)[1].split("\n  mcp:\n", 1)[0]
-    assert "LEASHBYTE_SEARXNG_SECRET_KEY" in api_block
+    assert "LEASHBYTE_SEARXNG_SECRET_KEY: ${LEASHBYTE_SEARXNG_SECRET_KEY" in api_block
 
 
 async def test_browser_guard_denies_navigation_and_subresources(monkeypatch) -> None:
