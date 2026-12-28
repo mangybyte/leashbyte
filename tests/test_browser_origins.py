@@ -4,6 +4,8 @@ These tests run Chrome.
 """
 
 import asyncio
+import base64
+import gzip
 import shutil
 from pathlib import Path
 
@@ -19,8 +21,8 @@ pytestmark = pytest.mark.skipif(
     reason="Google Chrome is not installed.",
 )
 
-# One pixel, so an image request is a real request and not an error page.
-PIXEL = b"R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+# A real one-pixel GIF, so an image request is a real request and not an error page.
+PIXEL = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
 
 
 class Site:
@@ -28,6 +30,8 @@ class Site:
 
     def __init__(self) -> None:
         self.pages: dict[str, tuple[bytes, str]] = {}
+        self.redirects: dict[str, str] = {}
+        self.compressed: set[str] = set()
         self.requests: list[str] = []
         self.origin = ""
         self.allowlist_entry = ""
@@ -38,11 +42,23 @@ class Site:
             head = await reader.readuntil(b"\r\n\r\n")
             path = head.split()[1].decode("ascii")
             self.requests.append(path)
-            body, content_type = self.pages.get(path, (b"", "text/html"))
-            writer.write(
-                b"HTTP/1.1 200 OK\r\nContent-Type: %s\r\nConnection: close\r\n"
-                b"Content-Length: %d\r\n\r\n%s" % (content_type.encode(), len(body), body)
-            )
+            location = self.redirects.get(path)
+            if location:
+                writer.write(
+                    b"HTTP/1.1 302 Found\r\nLocation: %s\r\nConnection: close\r\n"
+                    b"Content-Length: 0\r\n\r\n" % location.encode()
+                )
+            else:
+                body, content_type = self.pages.get(path, (b"", "text/html"))
+                encoding = b""
+                if path in self.compressed:
+                    body = gzip.compress(body)
+                    encoding = b"Content-Encoding: gzip\r\n"
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: %s\r\n%sConnection: close\r\n"
+                    b"Content-Length: %d\r\n\r\n%s"
+                    % (content_type.encode(), encoding, len(body), body)
+                )
             await writer.drain()
             writer.close()
 
@@ -192,6 +208,7 @@ async def test_images_and_scripts_are_not_limited_by_the_list(pool, home, other)
     observed = await pool.snapshot(session)
     assert observed["title"] == "home"
     assert "/pixel" in other.requests
+    assert "/script" in other.requests
 
 
 async def test_a_session_with_no_list_is_not_limited(pool, home, other) -> None:
@@ -210,3 +227,45 @@ async def test_a_session_with_no_list_is_not_limited(pool, home, other) -> None:
     )
     assert arrived["title"] == "other"
     assert other.requests
+
+
+async def test_a_redirect_to_an_off_list_site_is_stopped(pool, home, other) -> None:
+    """A route handler sees only the first URL, so every hop is fetched and checked."""
+    home.pages["/"] = page("<title>home</title>")
+    home.redirects["/out"] = f"{home.origin}/mid"
+    home.redirects["/mid"] = f"{other.origin}/"
+    other.pages["/"] = page("<title>other</title><p>The off-list page.</p>")
+    with pytest.raises(LeashByteError) as caught:
+        await pool.create("redirect", f"{home.origin}/out", None, None, [home.origin])
+    assert caught.value.code == "origin_not_allowed"
+    assert other.origin in caught.value.message
+    # The second hop is on the list and was fetched. The third is not, and was not.
+    assert home.requests.count("/mid") == 1
+    assert other.requests == []
+    assert not pool.sessions
+
+
+async def test_an_on_list_redirect_chain_is_delivered(pool, home, other) -> None:
+    """A chain that stays on the list is followed, and its last page is delivered."""
+    home.pages["/final"] = page("<title>final</title><p>The end of the chain.</p>")
+    home.redirects["/one"] = f"{home.origin}/two"
+    home.redirects["/two"] = "/final"
+    other.pages["/"] = page("<title>other</title>")
+    session = await open_pool_session(pool, "chain", f"{home.origin}/one", [home.origin])
+    observed = await pool.snapshot(session)
+    assert observed["title"] == "final"
+    assert "The end of the chain." in observed["text"]
+    for path in ("/one", "/two", "/final"):
+        assert home.requests.count(path) == 1
+    assert other.requests == []
+
+
+async def test_a_compressed_page_is_delivered(pool, home, other) -> None:
+    """The fetch decodes the body, so the delivered page must still render."""
+    home.pages["/gz"] = (b"<title>gz</title><p>Compressed text.</p>", "text/html")
+    home.compressed.add("/gz")
+    other.pages["/"] = page("<title>other</title>")
+    session = await open_pool_session(pool, "gzip", f"{home.origin}/gz", [home.origin])
+    observed = await pool.snapshot(session)
+    assert observed["title"] == "gz"
+    assert "Compressed text." in observed["text"]

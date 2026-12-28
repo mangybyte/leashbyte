@@ -19,13 +19,20 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote, quote_plus, urlsplit
+from urllib.parse import quote, quote_plus, urljoin, urlsplit
 
 import httpx
 import websockets
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
-from playwright.async_api import BrowserContext, ElementHandle, Page, Route, async_playwright
+from playwright.async_api import (
+    APIResponse,
+    BrowserContext,
+    ElementHandle,
+    Page,
+    Route,
+    async_playwright,
+)
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Request as PlaywrightRequest
 
@@ -34,7 +41,7 @@ from .errors import LeashByteError
 from .fetch import Fetcher, HostThrottle
 from .models import BrowserActionRequest
 from .proxy import GuardedProxy
-from .url_guard import URLGuard, run_origin
+from .url_guard import Target, URLGuard, run_origin
 from .vault import https_page_origin, placeholder_parts
 
 logger = logging.getLogger("leashbyte.browser")
@@ -91,6 +98,11 @@ PAGE_READ_SECONDS = 10
 SNAPSHOT_SECONDS = 20
 # Chrome gets this long to close by itself before we kill it.
 BROWSER_CLOSE_SECONDS = 5
+# A main-frame navigation can be sent through a chain of redirects. Every hop is
+# checked against the session's list. This bound stops a chain that never ends.
+MAX_NAVIGATION_REDIRECTS = 10
+# The statuses that carry a Location the browser would follow on its own.
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 BROWSER_KILL_SECONDS = 5
 
 
@@ -600,6 +612,13 @@ class BrowserPool:
         while session.navigations and not session.closed and time.monotonic() < deadline:  # noqa: ASYNC110
             await asyncio.sleep(0.05)
 
+    @staticmethod
+    def origin_refused(origin: str) -> LeashByteError:
+        """The one error a refused origin gives, and it names the site."""
+        return LeashByteError(
+            403, "origin_not_allowed", f"{origin} is not on the list of allowed origins."
+        )
+
     async def snapshot(self, session: Session) -> dict:
         await self.await_navigations(session)
         async with self.page_limit(session, SNAPSHOT_SECONDS):
@@ -607,11 +626,9 @@ class BrowserPool:
         refused = session.refused_origin
         if refused is not None:
             # Report the refusal once, with the site it names, then clear it. The next
-            # snapshot reads the page the session is still on.
+            # snapshot reads the page the session is on, whatever that is now.
             session.refused_origin = None
-            raise LeashByteError(
-                403, "origin_not_allowed", f"{refused} is not on the list of allowed origins."
-            )
+            raise self.origin_refused(refused)
         return observed
 
     async def read_page(self, session: Session) -> dict:
@@ -725,16 +742,10 @@ class BrowserPool:
             return
         try:
             target = await self.guard.resolve(url)
-            if request.is_navigation_request() and session.allowed_origins:
-                origin = run_origin(target.url)
-                if origin not in session.allowed_origins and request.frame.parent_frame is None:
-                    # Stop the navigation before the request goes out, so a site the
-                    # client did not allow gets nothing from this page. The check is for
-                    # the main page only: images, scripts and frames are not limited.
-                    session.refused_origin = origin
-                    await route.abort("blockedbyclient")
-                    return
             if request.is_navigation_request():
+                if session.allowed_origins and self.is_main_page(request):
+                    await self.send_main_page(session, route, request, target)
+                    return
                 if self.settings.respect_robots:
                     await self.fetcher.check_robots(
                         target.url,
@@ -742,25 +753,91 @@ class BrowserPool:
                         512_000,
                     )
                 await self.throttle.wait(target.host)
-            headers = {
-                **await request.all_headers(),
-                **self.signer.headers(request.method, target.url),
-            }
-            for plugin in self.plugins:
-                hook = getattr(plugin, "before_request", None)
-                if hook is not None:
-                    headers = hook(headers=headers, url=target.url, method=request.method)
-            await route.continue_(headers=headers)
+            await route.continue_(headers=await self.request_headers(request, target))
         except Exception:
+            logger.exception("A request was blocked url=%s", url)
             await route.abort("blockedbyclient")
+
+    @staticmethod
+    def is_main_page(request: PlaywrightRequest) -> bool:
+        """Whether a navigation request belongs to the page's own frame.
+
+        A tab that is not open yet has no frame of its own. Read it as the main page,
+        so a link that opens a new tab is held to the list too.
+        """
+        try:
+            return request.frame.parent_frame is None
+        except PlaywrightError:
+            return True
+
+    async def request_headers(self, request: PlaywrightRequest, target: Target) -> dict[str, str]:
+        """The headers one request goes out with: the page's own, plus our signature."""
+        headers = {
+            name: value
+            for name, value in (await request.all_headers()).items()
+            if name.lower() != "host"
+        }
+        headers.update(self.signer.headers(request.method, target.url))
+        for plugin in self.plugins:
+            hook = getattr(plugin, "before_request", None)
+            if hook is not None:
+                headers = hook(headers=headers, url=target.url, method=request.method)
+        return headers
+
+    async def send_main_page(
+        self, session: Session, route: Route, request: PlaywrightRequest, target: Target
+    ) -> None:
+        """Send a main-page navigation and check every redirect hop against the list.
+
+        Playwright hands a route handler only the first URL of a navigation, so the
+        hops are fetched here. A hop outside the list is refused before its request
+        goes out, and its server gets nothing from the page. Images, scripts and
+        frames do not come through here.
+        """
+        url = target.url
+        for _ in range(MAX_NAVIGATION_REDIRECTS):
+            hop = await self.guard.resolve(url)
+            origin = run_origin(hop.url)
+            if origin not in session.allowed_origins:
+                session.refused_origin = origin
+                await route.abort("blockedbyclient")
+                return
+            if self.settings.respect_robots:
+                await self.fetcher.check_robots(
+                    hop.url, self.settings.browser_navigation_timeout_seconds, 512_000
+                )
+            await self.throttle.wait(hop.host)
+            response = await route.fetch(
+                url=hop.url, headers=await self.request_headers(request, hop), max_redirects=0
+            )
+            location = response.headers.get("location")
+            if response.status not in REDIRECT_STATUSES or not location:
+                await self.deliver(route, response)
+                return
+            url = urljoin(hop.url, location)
+        # A chain with no end. Refuse it and name the origin it stopped at.
+        session.refused_origin = run_origin(url)
+        await route.abort("blockedbyclient")
+
+    @staticmethod
+    async def deliver(route: Route, response: APIResponse) -> None:
+        """Hand a fetched response to the page, with headers that fit its body.
+
+        The fetch decodes the body, so the encoding and the length of the response no
+        longer describe what we hand over.
+        """
+        headers = {
+            name: value
+            for name, value in response.headers.items()
+            if name.lower() not in {"content-encoding", "content-length", "transfer-encoding"}
+        }
+        await route.fulfill(status=response.status, headers=headers, body=await response.body())
 
     async def navigate(self, session: Session, raw_url: str) -> None:
         target = await self.guard.resolve(raw_url)
         origin = run_origin(target.url)
         if session.allowed_origins and origin not in session.allowed_origins:
-            raise LeashByteError(
-                403, "origin_not_allowed", f"{origin} is not on the list of allowed origins."
-            )
+            raise self.origin_refused(origin)
         if self.settings.respect_robots:
             await self.fetcher.check_robots(
                 target.url,
@@ -784,6 +861,11 @@ class BrowserPool:
                     502, "navigation_failed", f"The destination returned HTTP {response.status}."
                 )
         except PlaywrightError as error:
+            refused = session.refused_origin
+            if refused is not None:
+                # The route stopped a navigation in this one. Report it with its site.
+                session.refused_origin = None
+                raise self.origin_refused(refused) from error
             raise LeashByteError(
                 403, "browser_request_denied", "The browser could not open this destination."
             ) from error
