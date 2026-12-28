@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 - 2026-12-28
+
+A page that never answers no longer stops the browser pool. A run no longer works on a site outside its list of allowed origins. The stack refuses to start while the database address or the search secret still holds an example value. If yours does, change it before you upgrade. The steps for the database password are in the Fixed section below.
 
 ### Fixed
 
@@ -24,12 +26,15 @@
 - The worker now waits for the vault and the browser pool to answer before it claims a run. The wait is bounded at two minutes. A run queued before a reboot is less likely to fail while Chrome is still starting. If one of them does not answer in time, the worker names it in its log and claims runs anyway.
 - A run store that cannot be reached, or a database address the store cannot read, reports "not ready" instead of raising an error that reaches the client.
 
+### Added
+
+- `POST /v1/browser/sessions` takes an `allowed_origins` field. A main-page navigation to an origin outside that list is stopped before the request is sent, and the action that carried it reports `origin_not_allowed` with the origin it refused. The browser follows a redirect on its own, so a redirect that lands outside the list is sent, and the page is then refused. Images, scripts and frames are not held to the list. An empty list sets no limit. Both SDKs carry the field.
+
 ### Changed
 
 - The design document now states the credential-fill limit: after a fill, scripts on the allowed site can read the value and send it anywhere. The roadmap carries the same limit. Two stale roadmap lines are gone: the SearXNG secret is validated at start, and mail to the leashbyte.com addresses is verified.
 - The agent worker configures logging at start, so its own log lines reach `docker logs`. Before, only WARNING and above did, and the start and the service wait were invisible.
 - A page that blocks its main thread for more than 10 seconds, or that needs more than 20 seconds for a snapshot, now loses its session. Before, the call waited. A server that is slow to respond to a navigation still gets the full navigation timeout.
-- `POST /v1/browser/sessions` takes an `allowed_origins` field. A main-page navigation to an origin outside that list is stopped before the request is sent, and the action that carried it reports `origin_not_allowed` with the origin it refused. The browser follows a redirect on its own, so a redirect that lands outside the list is sent, and the page is then refused. Images, scripts and frames are not held to the list. An empty list sets no limit.
 
 ## 0.1.4 - 2026-12-04
 
