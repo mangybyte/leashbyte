@@ -100,13 +100,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def example_placeholders_are_replaced(self) -> "Settings":
-        # Compose only refuses an empty value, so a copied example file used to start
+        # Compose only refuses an empty value, so a partly edited .env used to start
         # with the public placeholder passwords. Refuse the placeholder itself, for the
         # database DSN and for the SearXNG secret, like the other keys do.
         if "replace-with-" in self.database_dsn.get_secret_value():
             raise ValueError(
                 "The database DSN contains the example placeholder. Set a random value "
-                "for LEASHBYTE_POSTGRES_PASSWORD before starting LeashByte."
+                "for LEASHBYTE_POSTGRES_PASSWORD before starting LeashByte. If the "
+                "database volume already exists, the role password needs the same "
+                "change. The changelog has the steps."
             )
         if self.searxng_secret_key is not None and (
             "replace-with-" in self.searxng_secret_key.get_secret_value()

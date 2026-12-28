@@ -5,6 +5,7 @@ import ipaddress
 import json
 import socket
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -120,7 +121,7 @@ def test_example_placeholders_are_not_live_secrets() -> None:
 
 
 def test_placeholder_dsn_and_search_key_stop_startup() -> None:
-    with pytest.raises(ValidationError, match="LEASHBYTE_POSTGRES_PASSWORD"):
+    with pytest.raises(ValidationError, match="LEASHBYTE_POSTGRES_PASSWORD") as excinfo:
         Settings(
             _env_file=None,
             database_dsn=(
@@ -128,11 +129,22 @@ def test_placeholder_dsn_and_search_key_stop_startup() -> None:
                 "@run-store:5432/leashbyte"
             ),
         )
+    # The printed error must not carry the raw value, not even a fragment.
+    assert "replace-with-" not in str(excinfo.value)
     with pytest.raises(ValidationError, match="LEASHBYTE_SEARXNG_SECRET_KEY"):
         Settings(
             _env_file=None,
             searxng_secret_key="replace-with-a-different-random-secret",
         )
+
+
+def test_api_service_carries_the_search_key() -> None:
+    # The check above only runs where the value arrives: the api service must carry it.
+    compose = (Path(__file__).resolve().parents[1] / "compose.yaml").read_text(
+        encoding="utf-8"
+    )
+    api_block = compose.split("  api:\n", 1)[1].split("\n  mcp:\n", 1)[0]
+    assert "LEASHBYTE_SEARXNG_SECRET_KEY" in api_block
 
 
 async def test_browser_guard_denies_navigation_and_subresources(monkeypatch) -> None:
