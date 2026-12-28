@@ -373,7 +373,7 @@ class TextPage:
     async def count(self) -> int:
         return 1
 
-    async def inner_text(self) -> str:
+    async def inner_text(self, timeout: float | None = None) -> str:
         return self.text
 
     async def title(self) -> str:

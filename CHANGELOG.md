@@ -10,13 +10,13 @@
 - Node names, roles and input types survive a page that rewrites them: the browser reads them through its own protocol instead of the page's scripts. `role` is now bounded and redacted like names, and an input type reads as the browser reads it.
 - A credential fill that starts while a navigation is still pending waits for that navigation, instead of closing the session at the read limit.
 - A CDP connect that lands while the session is closing returns HTTP 503 with the code `cdp_unavailable`, instead of an internal error.
+- A popup that closes before its server answers no longer delays the snapshots that follow it.
+- A cancelled session open checks for a leftover Chrome a second time, after a short wait, so most browsers that finish starting late do not survive.
+- A relative `LEASHBYTE_BROWSER_PROFILE_ROOT` is made absolute when the settings load, so the cleanup that stops Chrome can always see it.
 
 ### Changed
 
 - A page that blocks its main thread for more than 10 seconds, or that needs more than 20 seconds for a snapshot, now loses its session. Before, the call waited. A server that is slow to respond to a navigation still gets the full navigation timeout.
-- A cancelled session open checks for a leftover Chrome a second time, after a short wait, so one that finishes starting late does not survive.
-- A popup that closes before its server answers no longer delays the snapshots that follow it.
-- A relative `LEASHBYTE_BROWSER_PROFILE_ROOT` is made absolute when the settings load, so the cleanup that stops Chrome can always see it.
 
 ## 0.1.4 - 2026-12-04
 

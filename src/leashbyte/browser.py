@@ -663,8 +663,10 @@ class BrowserPool:
                 body = page.locator("body").first
                 if await body.count():
                     # inner_text() runs in the utility world: the page cannot rewrite
-                    # what it returns, and a stalled page hits the read limit.
-                    raw_text = await body.inner_text()
+                    # what it returns, and a stalled page hits the read limit. The
+                    # read keeps its own, shorter timeout: a body removed between the
+                    # count and the read must give empty text, not close the session.
+                    raw_text = await body.inner_text(timeout=int(PAGE_READ_SECONDS * 900))
         except PlaywrightError:
             raw_text = ""
         text, text_truncated = self.bounded_redact(
