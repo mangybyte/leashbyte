@@ -25,7 +25,7 @@ Two packages fall outside our Apache-2.0-compatible policy. We keep both as reco
 | `certifi` | 2026.10.23 | MPL-2.0 | Unmodified CA certificate package. |
 | `tld` | 0.13.2 | MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later | Unmodified transitive dependency. |
 
-Neither package's source is copied into the repository. [DESIGN.md](DESIGN.md) and [CONTRIBUTING.md](CONTRIBUTING.md) both record the exception, and `scripts/python_licenses.py` holds both names in `EXACT_EXCEPTIONS`.
+Neither package's source is copied into the repository. [DESIGN.md](DESIGN.md) and [CONTRIBUTING.md](../CONTRIBUTING.md) both record the exception, and `scripts/python_licenses.py` holds both names in `EXACT_EXCEPTIONS`.
 
 Python wheels keep their licence files in the installed `dist-info` directories. Playwright also keeps its bundled driver notices, and the Anthropic package keeps its vendored `httpx-aiohttp` notice and licence.
 

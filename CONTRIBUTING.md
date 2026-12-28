@@ -54,7 +54,7 @@ A pull request that looks generated and untested, for example code that doesn't 
 
 LeashByte is Apache-2.0, and we want anyone to be able to use, modify and redistribute it under those terms without picking up extra obligations. So new code and dependencies need Apache-2.0-compatible licences, such as Apache-2.0 or MIT. AGPL, SSPL and MPL projects stay outside the repository. The licence checks above fail on anything unknown, and when you add a dependency, please keep any copyright and NOTICE files it requires.
 
-Two dependencies are recorded exceptions to that rule: `certifi` (MPL-2.0) and `tld` (MPL-1.1, GPL-2.0-only or LGPL-2.1-or-later). We have not modified either one, and `scripts/python_licenses.py` holds both in `EXACT_EXCEPTIONS`, so the check fails if a licence changes. Do not change these two exceptions. If a new release changes one of these licences, please open an issue.
+Two dependencies are recorded exceptions to that rule: `certifi` (MPL-2.0) and `tld` (MPL-1.1, GPL-2.0-only or LGPL-2.1-or-later). We have not modified either one, and `scripts/python_licenses.py` holds both in `EXACT_EXCEPTIONS`, so the check fails if a licence changes. Do not edit these two entries. If a new release changes one of these licences, please open an issue.
 
 ## Reporting a vulnerability
 
