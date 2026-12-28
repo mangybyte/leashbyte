@@ -621,7 +621,8 @@ class BrowserPool:
         try:
             origin = run_origin(url)
         except LeashByteError:
-            return url
+            # A URL with a user name, for example. Name the host, not the address.
+            return urlsplit(url).hostname or "The page's address"
         return None if origin in session.allowed_origins else origin
 
     async def refuse_landing(self, session: Session, origin: str) -> LeashByteError:
@@ -769,7 +770,7 @@ class BrowserPool:
                         # client did not allow gets nothing from this page. The check is
                         # for the main page only: images, scripts and frames are not
                         # limited. Chrome follows a redirect on its own, so a page that
-                        # lands outside the list is read back in check_page_origin().
+                        # lands outside the list is read back in snapshot() and navigate().
                         session.refused_origin = origin
                         await route.abort("blockedbyclient")
                         return
