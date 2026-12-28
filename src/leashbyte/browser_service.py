@@ -185,7 +185,9 @@ def create_browser_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/internal/sessions", status_code=201)
     async def create(body: BrowserSessionRequest, _: Annotated[None, Depends(authenticate)]):
-        return await pool.create(body.profile, body.start_url, body.proxy, body.lease_seconds)
+        return await pool.create(
+            body.profile, body.start_url, body.proxy, body.lease_seconds, body.allowed_origins
+        )
 
     @app.get("/internal/sessions/{session_id}")
     async def describe(session_id: str, _: Annotated[None, Depends(authenticate)]):

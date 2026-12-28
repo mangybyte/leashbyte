@@ -34,7 +34,7 @@ from .errors import LeashByteError
 from .fetch import Fetcher, HostThrottle
 from .models import BrowserActionRequest
 from .proxy import GuardedProxy
-from .url_guard import URLGuard
+from .url_guard import URLGuard, run_origin
 from .vault import https_page_origin, placeholder_parts
 
 logger = logging.getLogger("leashbyte.browser")
@@ -233,6 +233,12 @@ class Session:
     closed: bool = False
     closing: asyncio.Task | None = None
     navigations: set[PlaywrightRequest] = field(default_factory=set)
+    # The origins this session's client allows for a main-page navigation. Empty means
+    # no limit. Images, scripts and other subresources are not held to this list.
+    allowed_origins: frozenset[str] = frozenset()
+    # The origin of the last main-page navigation the session refused, kept until the
+    # next snapshot reports it.
+    refused_origin: str | None = None
 
 
 class BrowserPool:
@@ -272,8 +278,14 @@ class BrowserPool:
                 self.end(session)
 
     async def create(
-        self, profile: str, start_url: str | None, proxy: str | None, lease_seconds: int | None
+        self,
+        profile: str,
+        start_url: str | None,
+        proxy: str | None,
+        lease_seconds: int | None,
+        allowed_origins: list[str] | None = None,
     ) -> dict:
+        origins = frozenset(run_origin(item) for item in allowed_origins or ())
         # There is no await between these checks and the reservation, so two calls can't both
         # take the last place. Other clients don't wait while this browser opens its page.
         if len(self.sessions) + len(self.opening) >= self.settings.browser_max_sessions:
@@ -291,7 +303,7 @@ class BrowserPool:
         lease = ProfileLease(self.settings.browser_profile_root, profile)
         self.opening.add(profile)
         try:
-            session = await self.launch(profile, lease, lease_seconds)
+            session = await self.launch(profile, lease, lease_seconds, origins)
         except BaseException:
             try:
                 await kill_chrome(self.settings.browser_profile_root / profile)
@@ -317,7 +329,13 @@ class BrowserPool:
             await self.close(session.id, missing_ok=True)
             raise
 
-    async def launch(self, profile: str, lease: ProfileLease, lease_seconds: int | None) -> Session:
+    async def launch(
+        self,
+        profile: str,
+        lease: ProfileLease,
+        lease_seconds: int | None,
+        allowed_origins: frozenset[str] = frozenset(),
+    ) -> Session:
         duration = min(
             lease_seconds or self.settings.browser_lease_seconds,
             self.settings.browser_lease_seconds,
@@ -369,6 +387,7 @@ class BrowserPool:
             context=context,
             lease=lease,
             expires_at=time.time() + duration,
+            allowed_origins=allowed_origins,
         )
         self.sessions[session.id] = session
 
@@ -584,7 +603,16 @@ class BrowserPool:
     async def snapshot(self, session: Session) -> dict:
         await self.await_navigations(session)
         async with self.page_limit(session, SNAPSHOT_SECONDS):
-            return await self.read_page(session)
+            observed = await self.read_page(session)
+        refused = session.refused_origin
+        if refused is not None:
+            # Report the refusal once, with the site it names, then clear it. The next
+            # snapshot reads the page the session is still on.
+            session.refused_origin = None
+            raise LeashByteError(
+                403, "origin_not_allowed", f"{refused} is not on the list of allowed origins."
+            )
+        return observed
 
     async def read_page(self, session: Session) -> dict:
         page = session.context.pages[-1]
@@ -699,6 +727,15 @@ class BrowserPool:
             return
         try:
             target = await self.guard.resolve(url)
+            if request.is_navigation_request() and session.allowed_origins:
+                origin = run_origin(target.url)
+                if origin not in session.allowed_origins and request.frame.parent_frame is None:
+                    # Stop the navigation before the request goes out, so a site the
+                    # client did not allow gets nothing from this page. The check is for
+                    # the main page only: images, scripts and frames are not limited.
+                    session.refused_origin = origin
+                    await route.abort("blockedbyclient")
+                    return
             if request.is_navigation_request():
                 if self.settings.respect_robots:
                     await self.fetcher.check_robots(
@@ -721,6 +758,11 @@ class BrowserPool:
 
     async def navigate(self, session: Session, raw_url: str) -> None:
         target = await self.guard.resolve(raw_url)
+        origin = run_origin(target.url)
+        if session.allowed_origins and origin not in session.allowed_origins:
+            raise LeashByteError(
+                403, "origin_not_allowed", f"{origin} is not on the list of allowed origins."
+            )
         if self.settings.respect_robots:
             await self.fetcher.check_robots(
                 target.url,

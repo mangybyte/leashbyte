@@ -74,6 +74,8 @@ The URL guard checks every redirect and every new DNS answer, not just the first
 
 Each session is held by a lease. When the lease expires, the browser stops. A session can't attach to a profile that another session is using.
 
+A session can carry a list of allowed origins. A main-page navigation to an origin outside that list is stopped before the request is sent, so the site gets nothing from the page, not even its address. The next snapshot reports the refusal as `origin_not_allowed` and names the origin. An empty list sets no limit. Images, scripts and frames are not held to the list: the URL guard and the network checks still apply to them.
+
 A page can keep its main thread busy forever, so nothing waits for a page without a limit. A single read gets 10 seconds and a whole snapshot gets 20. While a click, a fill or a navigation runs, the pool checks that the page can still run a script, and gives up after 10 seconds of silence. Time that a navigation spends waiting for its server doesn't count, so a slow site isn't mistaken for a page that hangs. A page that goes over a limit loses its session: the call returns `page_unresponsive` with HTTP 504, and the profile is free again.
 
 Closing doesn't wait for the action that is running. Chrome gets 5 seconds to close, and then the pool kills it. That holds for `DELETE`, for a page that hangs and for a lease that ends, and each browser closes in its own task so one can't delay another. A session that is still opening its start page counts towards the session limit, but other clients don't wait for it.
@@ -89,6 +91,8 @@ Closing doesn't wait for the action that is running. Chrome gets 5 seconds to cl
 7. The loop ends on completion, cancellation, an error or a run limit.
 
 The worker checks for cancellation before every model call and every browser action, so a cancel only waits for the call or action already in progress.
+
+The worker also gives its browser session the run's list of allowed origins, so a navigation to a site outside that list stops before the request is sent instead of after. The error names the origin it refused.
 
 ## API surface
 
@@ -117,7 +121,7 @@ The fetch output formats are `markdown`, `html` and `json`. A JSON response come
 
 | Method and path | Input or result |
 | --- | --- |
-| `POST /v1/browser/sessions` | Profile name, start URL and lease duration. |
+| `POST /v1/browser/sessions` | Profile name, start URL, allowed origins and lease duration. |
 | `GET /v1/browser/sessions/{id}` | State, current URL, lease and capabilities. |
 | `DELETE /v1/browser/sessions/{id}` | Closes the session and releases its resources. |
 | `GET /v1/browser/sessions/{id}/snapshot` | The accessibility tree with numbered marks. |

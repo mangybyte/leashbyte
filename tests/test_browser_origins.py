@@ -1,0 +1,212 @@
+"""A session's list of allowed origins stops a main-page navigation before it is sent.
+
+These tests run Chrome.
+"""
+
+import asyncio
+import shutil
+from pathlib import Path
+
+import pytest
+
+from leashbyte.browser import BrowserPool
+from leashbyte.config import Settings
+from leashbyte.errors import LeashByteError
+from leashbyte.models import BrowserActionRequest
+
+pytestmark = pytest.mark.skipif(
+    not Path("/opt/google/chrome/chrome").exists() and shutil.which("google-chrome") is None,
+    reason="Google Chrome is not installed.",
+)
+
+# One pixel, so an image request is a real request and not an error page.
+PIXEL = b"R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+
+
+class Site:
+    """One local server that counts every request it answers."""
+
+    def __init__(self) -> None:
+        self.pages: dict[str, tuple[bytes, str]] = {}
+        self.requests: list[str] = []
+        self.origin = ""
+        self.allowlist_entry = ""
+        self._server = None
+
+    async def start(self) -> "Site":
+        async def answer(reader, writer):
+            head = await reader.readuntil(b"\r\n\r\n")
+            path = head.split()[1].decode("ascii")
+            self.requests.append(path)
+            body, content_type = self.pages.get(path, (b"", "text/html"))
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: %s\r\nConnection: close\r\n"
+                b"Content-Length: %d\r\n\r\n%s" % (content_type.encode(), len(body), body)
+            )
+            await writer.drain()
+            writer.close()
+
+        self._server = await asyncio.start_server(answer, "127.0.0.1", 0)
+        port = self._server.sockets[0].getsockname()[1]
+        self.origin = f"http://127.0.0.1:{port}"
+        self.allowlist_entry = f"127.0.0.1:{port}"
+        return self
+
+    async def stop(self) -> None:
+        self._server.close()
+        await self._server.wait_closed()
+
+
+@pytest.fixture
+async def home():
+    site = await Site().start()
+    yield site
+    await site.stop()
+
+
+@pytest.fixture
+async def other():
+    site = await Site().start()
+    yield site
+    await site.stop()
+
+
+@pytest.fixture
+async def pool(home, other, tmp_path):
+    instance = BrowserPool(
+        Settings(
+            _env_file=None,
+            respect_robots=False,
+            fetch_min_host_interval_seconds=0,
+            browser_max_sessions=2,
+            browser_profile_root=tmp_path / "profiles",
+            private_network_allowlist=f"{home.allowlist_entry},{other.allowlist_entry}",
+        )
+    )
+    await instance.start()
+    yield instance
+    async with asyncio.timeout(20):
+        await instance.stop()
+
+
+def page(body: str) -> tuple[bytes, str]:
+    return (f"<!doctype html><html><body>{body}</body></html>").encode("utf-8"), "text/html"
+
+
+async def open_pool_session(
+    instance: BrowserPool, profile: str, start_url: str, origins: list[str]
+):
+    created = await instance.create(profile, start_url, None, None, origins)
+    return instance.sessions[created["id"]]
+
+
+def mark_for(observed: dict, name: str) -> int:
+    return next(node["mark"] for node in observed["nodes"] if node["name"] == name)
+
+
+async def test_an_off_list_link_sends_nothing_to_its_server(pool, home, other) -> None:
+    """The finding's check: the off-list server must see no request at all."""
+    home.pages["/"] = page(
+        "<title>home</title><p>Start page.</p>"
+        '<a href="/next">On list</a>'
+        f'<a href="{other.origin}/">Off list</a>'
+    )
+    other.pages["/"] = page("<title>other</title><p>The off-list page.</p>")
+    session = await open_pool_session(pool, "offlist", f"{home.origin}/", [home.origin])
+    observed = await pool.snapshot(session)
+    with pytest.raises(LeashByteError) as caught:
+        await pool.act(
+            session,
+            BrowserActionRequest(
+                action="click",
+                snapshot_id=observed["snapshot_id"],
+                mark=mark_for(observed, "Off list"),
+            ),
+        )
+    assert caught.value.code == "origin_not_allowed"
+    assert other.origin in caught.value.message
+    assert other.requests == []
+    # The refusal is reported once. The next snapshot reads the page and does not raise.
+    assert session.refused_origin is None
+    assert (await pool.snapshot(session))["session_id"] == session.id
+
+
+async def test_an_on_list_link_still_works(pool, home, other) -> None:
+    home.pages["/"] = page(
+        f'<title>home</title><a href="/next">On list</a><a href="{other.origin}/">Off list</a>'
+    )
+    home.pages["/next"] = page("<title>next</title><p>The on-list page.</p>")
+    other.pages["/"] = page("<title>other</title><p>The off-list page.</p>")
+    session = await open_pool_session(pool, "onlist", f"{home.origin}/", [home.origin])
+    observed = await pool.snapshot(session)
+    arrived = await pool.act(
+        session,
+        BrowserActionRequest(
+            action="click",
+            snapshot_id=observed["snapshot_id"],
+            mark=mark_for(observed, "On list"),
+        ),
+    )
+    assert arrived["title"] == "next"
+    assert "/next" in home.requests
+
+
+async def test_a_start_url_off_the_list_is_refused_before_the_page_opens(pool, home, other) -> None:
+    other.pages["/"] = page("<title>other</title><p>The off-list page.</p>")
+    with pytest.raises(LeashByteError) as caught:
+        await pool.create("start", f"{other.origin}/", None, None, [home.origin])
+    assert caught.value.code == "origin_not_allowed"
+    assert other.origin in caught.value.message
+    assert other.requests == []
+    assert not pool.sessions
+
+
+async def test_a_navigation_action_off_the_list_is_refused(pool, home, other) -> None:
+    home.pages["/"] = page("<title>home</title>")
+    other.pages["/"] = page("<title>other</title><p>The off-list page.</p>")
+    session = await open_pool_session(pool, "action", f"{home.origin}/", [home.origin])
+    observed = await pool.snapshot(session)
+    with pytest.raises(LeashByteError) as caught:
+        await pool.act(
+            session,
+            BrowserActionRequest(
+                action="navigate",
+                snapshot_id=observed["snapshot_id"],
+                url=f"{other.origin}/",
+            ),
+        )
+    assert caught.value.code == "origin_not_allowed"
+    assert other.origin in caught.value.message
+    assert other.requests == []
+
+
+async def test_images_and_scripts_are_not_limited_by_the_list(pool, home, other) -> None:
+    """The documented exception: only a main-page navigation is held to the list."""
+    home.pages["/"] = page(
+        f'<title>home</title><img src="{other.origin}/pixel">'
+        f"<script>fetch('{other.origin}/script')</script>"
+    )
+    other.pages["/pixel"] = (PIXEL, "image/gif")
+    other.pages["/script"] = page("")
+    session = await open_pool_session(pool, "assets", f"{home.origin}/", [home.origin])
+    observed = await pool.snapshot(session)
+    assert observed["title"] == "home"
+    assert "/pixel" in other.requests
+
+
+async def test_a_session_with_no_list_is_not_limited(pool, home, other) -> None:
+    """An empty list keeps the old behaviour: every origin is allowed."""
+    home.pages["/"] = page(f'<title>home</title><a href="{other.origin}/">Off list</a>')
+    other.pages["/"] = page("<title>other</title><p>The off-list page.</p>")
+    session = await open_pool_session(pool, "nolist", f"{home.origin}/", [])
+    observed = await pool.snapshot(session)
+    arrived = await pool.act(
+        session,
+        BrowserActionRequest(
+            action="click",
+            snapshot_id=observed["snapshot_id"],
+            mark=mark_for(observed, "Off list"),
+        ),
+    )
+    assert arrived["title"] == "other"
+    assert other.requests

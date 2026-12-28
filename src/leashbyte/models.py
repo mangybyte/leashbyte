@@ -60,6 +60,11 @@ class BrowserSessionRequest(BaseModel):
     start_url: str | None = Field(default=None, max_length=2048)
     proxy: str | None = Field(default=None, max_length=2048)
     lease_seconds: int | None = Field(default=None, ge=30, le=3600)
+    allowed_origins: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Exact origins a main-page navigation may use. An empty list sets no limit.",
+    )
 
     @field_validator("profile")
     @classmethod

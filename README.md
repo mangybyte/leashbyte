@@ -210,6 +210,8 @@ curl --fail-with-body -H "$AUTH" "$BASE/v1/browser/sessions/SESSION_ID/screensho
 curl --fail-with-body -X DELETE -H "$AUTH" "$BASE/v1/browser/sessions/SESSION_ID"
 ```
 
+Add `"allowed_origins":["https://example.com/"]` to the create request to limit where the session can go. A main-page navigation to an origin outside that list is stopped before the request is sent, so the site gets nothing from the page, and the next snapshot reports `origin_not_allowed` with the origin it refused. Images, scripts and frames are not held to the list. An empty list sets no limit.
+
 A snapshot gives each element you can act on a numbered mark, and it never includes input values. An action names a mark in a particular snapshot, so send the current snapshot ID with it:
 
 ```bash

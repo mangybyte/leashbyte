@@ -74,6 +74,12 @@ class BrowserSessionRequest(BaseModel):
     start_url: Annotated[StartUrl | None, Field(title="Start Url")] = None
     proxy: Annotated[Proxy | None, Field(title="Proxy")] = None
     lease_seconds: Annotated[LeaseSeconds | None, Field(title="Lease Seconds")] = None
+    allowed_origins: Annotated[list[str] | None, Field(max_length=20, title="Allowed Origins")] = (
+        None
+    )
+    """
+    Exact origins a main-page navigation may use. An empty list sets no limit.
+    """
 
 
 class BrowserSessionResponse(BaseModel):

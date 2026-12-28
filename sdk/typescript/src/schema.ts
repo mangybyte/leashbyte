@@ -381,6 +381,11 @@ export interface components {
             proxy?: string | null;
             /** Lease Seconds */
             lease_seconds?: number | null;
+            /**
+             * Allowed Origins
+             * @description Exact origins a main-page navigation may use. An empty list sets no limit.
+             */
+            allowed_origins?: string[];
         };
         /** BrowserSessionResponse */
         BrowserSessionResponse: {

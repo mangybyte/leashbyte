@@ -74,6 +74,31 @@ def internal_hostname(host: str) -> bool:
     return host == "localhost" or host.endswith(suffixes)
 
 
+def run_origin(raw_url: str) -> str:
+    """Return an exact HTTP or HTTPS origin for the run and session policy.
+
+    Both the agent worker and the browser pool compare a URL with a list of allowed
+    origins, so both reduce a URL to the same form here.
+    """
+    try:
+        parts = urlsplit(raw_url)
+        if (
+            parts.scheme.lower() not in {"http", "https"}
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            raise ValueError
+        host = parts.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except (ValueError, UnicodeError) as error:
+        raise LeashByteError(422, "invalid_origin", "A run origin is not valid.") from error
+    rendered_host = f"[{host}]" if ":" in host else host
+    default_port = 443 if parts.scheme.lower() == "https" else 80
+    suffix = "" if port == default_port else f":{port}"
+    return f"{parts.scheme.lower()}://{rendered_host}{suffix}"
+
+
 class URLGuard:
     def __init__(self, allowlist: set[tuple[str, int]]) -> None:
         self.allowlist = allowlist

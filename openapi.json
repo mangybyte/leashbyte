@@ -1228,6 +1228,15 @@
               }
             ],
             "title": "Lease Seconds"
+          },
+          "allowed_origins": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Allowed Origins",
+            "description": "Exact origins a main-page navigation may use. An empty list sets no limit."
           }
         },
         "type": "object",

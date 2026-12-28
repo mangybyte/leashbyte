@@ -7,7 +7,6 @@ import time
 import uuid
 from contextlib import suppress
 from datetime import datetime
-from urllib.parse import urlsplit
 
 from .config import Settings
 from .errors import LeashByteError
@@ -15,30 +14,10 @@ from .internal import internal_request, response_json
 from .model_adapter import ClaudeModel, LocalModel, observation_message
 from .run_models import AgentAction
 from .run_store import RunStore, json_value, utcnow
+from .url_guard import run_origin
 from .vault import https_page_origin, placeholder_parts
 
 logger = logging.getLogger("leashbyte.worker")
-
-
-def run_origin(raw_url: str) -> str:
-    """Return an exact HTTP or HTTPS origin for run policy."""
-    try:
-        parts = urlsplit(raw_url)
-        if (
-            parts.scheme.lower() not in {"http", "https"}
-            or not parts.hostname
-            or parts.username is not None
-            or parts.password is not None
-        ):
-            raise ValueError
-        host = parts.hostname.rstrip(".").encode("idna").decode("ascii").lower()
-        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
-    except (ValueError, UnicodeError) as error:
-        raise LeashByteError(422, "invalid_origin", "A run origin is not valid.") from error
-    rendered_host = f"[{host}]" if ":" in host else host
-    default_port = 443 if parts.scheme.lower() == "https" else 80
-    suffix = "" if port == default_port else f":{port}"
-    return f"{parts.scheme.lower()}://{rendered_host}{suffix}"
 
 
 def contains_secret_shaped_text(value: str | None) -> bool:
@@ -57,8 +36,9 @@ def validate_action(action: AgentAction, observation: dict, policy: dict, naviga
     if name == "navigate":
         if not action.url:
             raise LeashByteError(422, "invalid_action", "Navigation needs a URL.")
-        if run_origin(action.url) not in policy["allowed_origins"]:
-            raise LeashByteError(403, "origin_not_allowed", "The run policy denies this origin.")
+        denied = run_origin(action.url)
+        if denied not in policy["allowed_origins"]:
+            raise LeashByteError(403, "origin_not_allowed", f"The run policy denies {denied}.")
         if navigations >= policy["limits"]["navigations"]:
             raise LeashByteError(409, "navigation_limit", "The run reached its navigation limit.")
     elif name in {"click", "type", "fill_secret", "select"}:
@@ -162,7 +142,9 @@ class AgentWorker:
     def observation(raw: dict, run: dict, policy: dict, credentials: list[dict]) -> dict:
         origin = run_origin(raw["url"])
         if origin not in policy["allowed_origins"]:
-            raise LeashByteError(403, "origin_not_allowed", "The page left the allowed origins.")
+            raise LeashByteError(
+                403, "origin_not_allowed", f"The page left the allowed origins: {origin}."
+            )
         placeholders = []
         try:
             credential_origin = https_page_origin(raw["url"])
@@ -239,6 +221,9 @@ class AgentWorker:
                         "profile": raw["profile"],
                         "start_url": raw["start_url"],
                         "lease_seconds": min(policy["limits"]["elapsed_seconds"] + 30, 3600),
+                        # The run's own list, so the browser stops a navigation to a site
+                        # the user did not allow before it sends the request.
+                        "allowed_origins": policy["allowed_origins"],
                     },
                 ),
                 deadline,

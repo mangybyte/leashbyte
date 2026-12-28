@@ -394,6 +394,7 @@ async def text_snapshot(text: str, title: str | None = None) -> dict:
         navigations=set(),
         marks={},
         latest_snapshot="",
+        refused_origin=None,
     )
     pool = BrowserPool(Settings(_env_file=None, api_key="test-only-key"))
     return await pool.snapshot(session)
