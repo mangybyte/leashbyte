@@ -13,6 +13,7 @@ LeashByte is pre-alpha. These are the gaps we know about and the work we plan to
 ## Browser and credentials
 
 - The credential-fill form check can be hardened against DOM clobbering, submit-button overrides and scripts that change the form after a fill.
+- After a credential fill, scripts on the allowed site can read the value and send it anywhere. A stricter policy for subresources and frames could narrow this.
 - The requested-upgrade path in the browser relay needs a review. The normal non-CONNECT path doesn't use it, and WebSockets go through CONNECT.
 - The Chrome container boundary needs a review, since Chrome's own sandbox is off (the container forbids the namespace operations it needs).
 - The agent worker's access to the vault list could be narrower.
@@ -20,7 +21,6 @@ LeashByte is pre-alpha. These are the gaps we know about and the work we plan to
 
 ## Runtime and configuration
 
-- The SearXNG secret setting isn't validated yet, so the example placeholder can end up in a live stack.
 - If a model server listens on all interfaces at the relay port, the relay can fail to bind while its health check still passes. We should detect that or at least document it.
 - Host-side tests can pick up settings from a local `.env` and should be isolated from it.
 
@@ -28,4 +28,3 @@ LeashByte is pre-alpha. These are the gaps we know about and the work we plan to
 
 - The static site has no dependency licence inventory yet.
 - Container images should be pinned by digest.
-- Mail to the leashbyte.com addresses hasn't been verified end to end yet.

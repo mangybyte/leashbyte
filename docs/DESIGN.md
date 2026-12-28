@@ -280,7 +280,7 @@ People will run LeashByte inside their own networks, next to things that were ne
 
 The guard resolves every IPv4 and IPv6 address for a host name and rejects the name if any one of them is denied. It repeats the check on every redirect and every new connection, and the connection layer pins the address it checked, which defeats DNS rebinding. An explicit allowlist can open up a named private destination.
 
-The browser gets the same policy for navigation and subresources. Its traffic goes through a guarded proxy that applies the same deny rules, and Chrome has no direct route around it.
+The browser gets the same policy for navigation and subresources. Its traffic goes through a guarded proxy that applies the same deny rules. The container itself has a normal internet route, and only Chrome's settings force its traffic through the proxy.
 
 There are limits on response bytes, decompressed bytes, redirects, connection time, total time and concurrent requests. Error messages don't reveal the bodies of internal responses.
 
@@ -288,7 +288,7 @@ There are limits on response bytes, decompressed bytes, redirects, connection ti
 
 The vault and placeholder flow keep secrets away from the model. Filled values are redacted from observations and run records, and artifacts need authorization. A screenshot could show sensitive page data, so the browser refuses screenshots after a credential fill.
 
-Origin checks stop a fill on a different site, and the subresource and frame policy stops a page from moving a protected field to another origin without a fresh check.
+Origin checks stop a fill on a different site. After a fill, scripts on the allowed site can read the value and send it anywhere. Give a credential only to sites that you trust.
 
 ### Prompt injection
 

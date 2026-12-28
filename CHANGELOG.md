@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- LeashByte now refuses to start while the database DSN or the SearXNG secret still holds the example placeholder. Compose refused only an empty value, so a copied `.env.example` could start a live stack with a public placeholder password. The refusal names the setting to replace.
 - A site that is slow to send its `robots.txt` no longer locks the `robots.txt` checks for other sites. Each site now has its own lock. LeashByte keeps the rules for one hour, for a maximum of 1,000 sites.
 - A page that never answers, such as one with an endless script loop, no longer blocks the browser pool. Page reads had no time limit, and they held the locks that `DELETE`, the lease clean-up and other clients needed, so any site an agent visited could take the pool down until a restart. Now the call returns HTTP 504 with the code `page_unresponsive` after about 10 seconds, and the session is closed. If Chrome doesn't close within 5 seconds, we kill it.
 - `DELETE` and the end of a lease close the browser right away, even while an action is running. That action returns an error.
@@ -24,6 +25,7 @@
 
 ### Changed
 
+- The design document now states the credential-fill limit: after a fill, scripts on the allowed site can read the value and send it anywhere. The roadmap carries the same limit, and two stale roadmap lines are gone: the SearXNG secret is now validated at start, and mail to the leashbyte.com addresses is verified.
 - The agent worker configures logging at start, so its own log lines reach `docker logs`. Before, only WARNING and above did, and the start and the service wait were invisible.
 - A page that blocks its main thread for more than 10 seconds, or that needs more than 20 seconds for a snapshot, now loses its session. Before, the call waited. A server that is slow to respond to a navigation still gets the full navigation timeout.
 - `POST /v1/browser/sessions` takes an `allowed_origins` field. A main-page navigation to an origin outside that list is stopped before the request is sent, and the action that carried it reports `origin_not_allowed` with the origin it refused. The browser follows a redirect on its own, so a redirect that lands outside the list is sent, and the page is then refused. Images, scripts and frames are not held to the list. An empty list sets no limit.

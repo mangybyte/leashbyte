@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from leashbyte.browser import BrowserPool, CDPGrantStore, ProfileLease
 from leashbyte.browser_service import allowed_cdp_message
@@ -116,6 +117,18 @@ def test_example_placeholders_are_not_live_secrets() -> None:
     configured = Settings(api_key="replace-with-a-random-api-key")
     with pytest.raises(RuntimeError, match="Replace the example placeholder"):
         configured.require_api_key()
+
+
+def test_placeholder_dsn_and_search_key_stop_startup() -> None:
+    with pytest.raises(ValidationError, match="example placeholder"):
+        Settings(
+            database_dsn=(
+                "postgresql://leashbyte:replace-with-a-random-postgres-password"
+                "@run-store:5432/leashbyte"
+            )
+        )
+    with pytest.raises(ValidationError, match="example placeholder"):
+        Settings(searxng_secret_key="replace-with-a-different-random-secret")
 
 
 async def test_browser_guard_denies_navigation_and_subresources(monkeypatch) -> None:

@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     bind_address: str = "127.0.0.1"
     port: int = Field(default=8080, ge=1, le=65535)
     searxng_base_url: str = "http://searxng:8080"
+    searxng_secret_key: SecretStr | None = None
     browser_pool_base_url: str = "http://browser-pool:8082"
     vault_base_url: str = "http://vault:8081"
     search_timeout_seconds: float = Field(default=10, gt=0, le=60)
@@ -92,6 +93,25 @@ class Settings(BaseSettings):
     def connect_timeout_fits_total_timeout(self) -> "Settings":
         if self.fetch_connect_timeout_seconds > self.fetch_timeout_seconds:
             raise ValueError("The connection timeout must not exceed the total timeout.")
+        return self
+
+    @model_validator(mode="after")
+    def example_placeholders_are_replaced(self) -> "Settings":
+        # Compose only refuses an empty value, so a copied example file used to start
+        # with the public placeholder passwords. Refuse the placeholder itself, for the
+        # database DSN and for the SearXNG secret, like the other keys do.
+        if "replace-with-" in self.database_dsn.get_secret_value():
+            raise ValueError(
+                "The database DSN contains the example placeholder. Set a random value "
+                "for LEASHBYTE_POSTGRES_PASSWORD before starting LeashByte."
+            )
+        if self.searxng_secret_key is not None and (
+            "replace-with-" in self.searxng_secret_key.get_secret_value()
+        ):
+            raise ValueError(
+                "Replace the example placeholder in LEASHBYTE_SEARXNG_SECRET_KEY "
+                "before starting LeashByte."
+            )
         return self
 
     @staticmethod
