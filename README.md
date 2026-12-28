@@ -105,7 +105,7 @@ For stdio, run `uv sync --locked` and use a client configuration like this one, 
 
 The MCP tools cover search, fetch, browser sessions and runs. Vault management and CDP are left out on purpose: they're operator tasks, and the thing on the other end of an MCP connection is usually a model. To log in to a site, use `fill_secret` with a credential placeholder. Anything a page returns is untrusted data.
 
-If you'd rather not point at a checkout, `pip install leashbyte` puts the `leashbyte-mcp` command on your PATH. Use `"command": "leashbyte-mcp"` with no `args` and the same `env`. It only talks to the REST API, so the Compose stack still has to be running.
+If you'd rather not point at a checkout, `pip install leashbyte` puts the `leashbyte-mcp` command on your PATH. Use `"command": "leashbyte-mcp"` with no `args` and the same `env`. It only talks to the REST API, so the Compose stack still has to be running. Both packages need Python 3.13, as the requirements above say.
 
 `LEASHBYTE_API_KEY_FILE` is for stdio MCP and the SDKs running on the host. The Compose MCP service uses `LEASHBYTE_API_KEY` and doesn't mount the host key file.
 
