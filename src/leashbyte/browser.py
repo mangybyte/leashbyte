@@ -46,6 +46,34 @@ PAGE_TEXT_LIMIT = 4_000
 PAGE_TEXT_SCAN_LIMIT = 100_000
 NODE_NAME_LIMIT = 300
 NODE_NAME_SCAN_LIMIT = 2_000
+# The input types the HTML standard defines. An unknown type reads as text, as the
+# browser's own type property does.
+INPUT_TYPES = frozenset(
+    {
+        "button",
+        "checkbox",
+        "color",
+        "date",
+        "datetime-local",
+        "email",
+        "file",
+        "hidden",
+        "image",
+        "month",
+        "number",
+        "password",
+        "radio",
+        "range",
+        "reset",
+        "search",
+        "submit",
+        "tel",
+        "text",
+        "time",
+        "url",
+        "week",
+    }
+)
 # The role a node gets when the page sets no role attribute of its own.
 NODE_TAG_ROLES = {
     "a": "link",
@@ -263,12 +291,15 @@ class BrowserPool:
         try:
             session = await self.launch(profile, lease, lease_seconds)
         except BaseException:
-            await kill_chrome(self.settings.browser_profile_root / profile)
-            # A cancelled launch can leave a Chrome that finishes starting after the
-            # sweep above found nothing yet. Sweep once more after a short wait.
-            await asyncio.sleep(0.25)
-            await kill_chrome(self.settings.browser_profile_root / profile)
-            lease.release()
+            try:
+                await kill_chrome(self.settings.browser_profile_root / profile)
+                # A cancelled launch can leave a Chrome that finishes starting after the
+                # sweep above found nothing yet. Sweep once more after a short wait.
+                await asyncio.sleep(0.25)
+                await kill_chrome(self.settings.browser_profile_root / profile)
+            finally:
+                # A second cancellation can land in the wait above. The lease must go.
+                lease.release()
             raise
         finally:
             self.opening.discard(profile)
@@ -403,13 +434,13 @@ class BrowserPool:
     ) -> tuple[str, bool]:
         """Redact page text, then cut it to the limit.
 
-        The page script already cut the text at its scan limit. A secret that crosses
-        that cut is only partly there, so redaction cannot match it. In that case we drop
-        a tail as long as the longest secret form before the final cut.
+        A read can return more than the scan limit, and we cut it here. A secret that
+        crosses that cut is only partly there, so redaction cannot match it. In that
+        case we drop a tail as long as the longest secret form before the final cut.
         """
         if not isinstance(value, str):
             return "", False
-        # The page script runs in the page, so do not trust it to have applied the scan limit.
+        # Do not trust the read to have applied the scan limit.
         if len(value) > scan_limit:
             value, scan_cut = value[:scan_limit], True
         value = value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
@@ -564,47 +595,50 @@ class BrowserPool:
         for element in elements[:200]:
             try:
                 async with self.page_limit(session, PAGE_READ_SECONDS):
-                    # These reads go through the Playwright protocol and its utility
-                    # world, so a page cannot rewrite or stall them beyond the read
-                    # limit. The tag is the one main-world read: it only feeds the
-                    # role fallback, and a page that rewrites Element.prototype.tagName
-                    # changes just that fallback.
+                    visible, enabled = await asyncio.gather(
+                        element.is_visible(), element.is_enabled()
+                    )
+                    if not visible or not enabled:
+                        continue
+                    try:
+                        inner = await element.inner_text()
+                    except PlaywrightError:
+                        # SVG and MathML nodes have no inner text: the read raises.
+                        inner = ""
+                    # These reads go through the Playwright protocol, so a page cannot
+                    # rewrite them. The tag is the one main-world read, and it is
+                    # bounded and redacted like the other fields below.
                     (
-                        visible,
-                        enabled,
                         tag,
                         aria,
-                        inner,
                         placeholder,
                         name_attr,
                         role_attr,
                         type_attr,
                     ) = await asyncio.gather(
-                        element.is_visible(),
-                        element.is_enabled(),
                         element.evaluate("e => e.tagName.toLowerCase()"),
                         element.get_attribute("aria-label"),
-                        element.inner_text(),
                         element.get_attribute("placeholder"),
                         element.get_attribute("name"),
                         element.get_attribute("role"),
                         element.get_attribute("type"),
                     )
-                    if not visible or not enabled:
-                        continue
                     text = aria or inner or placeholder or name_attr or ""
                     role = role_attr or NODE_TAG_ROLES.get(tag, tag)
-                    input_type = (type_attr or "text") if tag == "input" else None
+                    if tag == "input":
+                        declared = (type_attr or "").strip().lower()
+                        input_type = declared if declared in INPUT_TYPES else "text"
+                    else:
+                        input_type = None
                 name, _ = self.bounded_redact(
                     session, text, False, NODE_NAME_LIMIT, NODE_NAME_SCAN_LIMIT
                 )
                 role, _ = self.bounded_redact(
                     session, role, False, NODE_NAME_LIMIT, NODE_NAME_SCAN_LIMIT
                 )
-                if input_type is not None:
-                    input_type, _ = self.bounded_redact(
-                        session, input_type, False, NODE_NAME_LIMIT, NODE_NAME_SCAN_LIMIT
-                    )
+                tag, _ = self.bounded_redact(
+                    session, tag, False, NODE_NAME_LIMIT, NODE_NAME_SCAN_LIMIT
+                )
                 mark = len(marks) + 1
                 marks[mark] = element
                 nodes.append(
@@ -621,7 +655,8 @@ class BrowserPool:
         raw_text = ""
         try:
             async with self.page_limit(session, PAGE_READ_SECONDS):
-                body = page.locator("body")
+                # .first: a page that adds a second body must not make the read strict.
+                body = page.locator("body").first
                 if await body.count():
                     # inner_text() runs in the utility world: the page cannot rewrite
                     # what it returns, and a stalled page hits the read limit.
@@ -765,6 +800,9 @@ class BrowserPool:
                 "Use a different session for CDP or credential fills.",
             )
         alias, field_name = placeholder_parts(placeholder)
+        # A navigation that is still pending blocks every read below, so wait for it
+        # first instead of losing the session to the read limit.
+        await self.await_navigations(session)
         async with self.page_limit(session, PAGE_READ_SECONDS):
             frame = await element.owner_frame()
         if frame is None or frame.parent_frame is not None:

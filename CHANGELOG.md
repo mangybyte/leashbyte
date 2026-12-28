@@ -7,16 +7,16 @@
 - A page that never answers, such as one with an endless script loop, no longer blocks the browser pool. Page reads had no time limit, and they held the locks that `DELETE`, the lease clean-up and other clients needed, so any site an agent visited could take the pool down until a restart. Now the call returns HTTP 504 with the code `page_unresponsive` after about 10 seconds, and the session is closed. If Chrome doesn't close within 5 seconds, we kill it.
 - `DELETE` and the end of a lease close the browser right away, even while an action is running. That action returns an error.
 - Opening a session no longer makes other clients wait until its start page has loaded.
-- Node names, roles and input types survive a page that rewrites them. The reads go through the Playwright protocol and the utility world instead of the page's own scripts, and `role` and `input_type` are now bounded and redacted like names.
+- Node names, roles and input types survive a page that rewrites them: the browser reads them through its own protocol instead of the page's scripts. `role` and `input_type` are now bounded and redacted like names.
 - A credential fill that starts while a navigation is still pending waits for that navigation, instead of closing the session at the read limit.
-- A CDP connect that races with the session closing returns HTTP 503 with the code `cdp_unavailable`, instead of an internal error.
+- A CDP connect that lands while the session is closing returns HTTP 503 with the code `cdp_unavailable`, instead of an internal error.
 
 ### Changed
 
 - A page that blocks its main thread for more than 10 seconds, or that needs more than 20 seconds for a snapshot, now loses its session. Before, the call waited. A server that is slow to respond to a navigation still gets the full navigation timeout.
-- A cancelled session open sweeps a second time after a short wait, so a Chrome that finishes starting after the first sweep does not survive.
-- A popup that closes before its server answers has its navigation dropped from the wait set, so later snapshots do not wait for it.
-- A relative `LEASHBYTE_BROWSER_PROFILE_ROOT` is made absolute when the settings load, so the kill sweep can always see Chrome.
+- A cancelled session open checks for a leftover Chrome a second time, after a short wait, so one that finishes starting late does not survive.
+- A popup that closes before its server answers no longer delays the snapshots that follow it.
+- A relative `LEASHBYTE_BROWSER_PROFILE_ROOT` is made absolute when the settings load, so the cleanup that stops Chrome can always see it.
 
 ## 0.1.4 - 2026-12-04
 

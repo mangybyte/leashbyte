@@ -451,6 +451,8 @@ async def test_fill_waits_for_a_pending_navigation(monkeypatch, tmp_path) -> Non
 
     class StallInput:
         async def owner_frame(self):
+            # The first read of a fill also blocks on a pending navigation.
+            await gate.wait()
             return frame
 
         async def evaluate(self, script):

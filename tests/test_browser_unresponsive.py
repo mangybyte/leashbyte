@@ -17,7 +17,21 @@ pytestmark = pytest.mark.skipif(
     not Path("/opt/google/chrome/chrome").exists() and shutil.which("google-chrome") is None,
     reason="Google Chrome is not installed.",
 )
-BIG_ROLE_PAGE = '<title>big</title><button role="' + "R" * 5000 + '">x</button>'
+BIG_ROLE_PAGE = (
+    '<title>big</title><button role="'
+    + "R" * 5000
+    + '">x</button>'
+    + '<input type="PASSWORD"><input type="FOO">'
+)
+
+
+SVG_PAGE = (
+    "<title>svg</title>"
+    '<svg role="button" aria-label="Close" tabindex="0" width="20" height="20">'
+    '<rect width="20" height="20"/></svg>'
+    '<svg role="button" tabindex="0" width="20" height="20">'
+    '<rect width="20" height="20"/></svg>'
+)
 
 
 PAGES = {
@@ -34,6 +48,7 @@ PAGES = {
         "</script>"
     ),
     "/bigrole": BIG_ROLE_PAGE,
+    "/svg": SVG_PAGE,
     "/pop": "<title>pop</title><button onclick=\"window.open('/slow').close()\">Go</button>",
     "/loop": "<title>loop</title><script>while(true){}</script>",
     "/moves": "<title>moves</title><script>setTimeout(()=>location='/slow',500)</script>",
@@ -153,6 +168,10 @@ async def test_a_huge_role_or_type_attribute_is_bounded(pool, site) -> None:
     snap = await pool.snapshot(pool.sessions[session["id"]])
     button = next(node for node in snap["nodes"] if node["tag"] == "button")
     assert button["role"] == "R" * browser.NODE_NAME_LIMIT
+    # An input type reads as the browser reads it: a known type lowercases, an
+    # unknown one reads as text.
+    types = {node["input_type"] for node in snap["nodes"] if node["tag"] == "input"}
+    assert types == {"password", "text"}
 
 
 async def test_a_popup_that_closes_does_not_stall_later_snapshots(pool, site) -> None:
@@ -169,3 +188,13 @@ async def test_a_popup_that_closes_does_not_stall_later_snapshots(pool, site) ->
     # The /slow server answers after 4 s. A leftover navigation would make the
     # snapshot inside the action wait for it.
     assert elapsed < 2.5, f"the click and its snapshot took {elapsed:.1f} s"
+
+
+async def test_svg_controls_keep_their_marks(pool, site) -> None:
+    """An SVG control has no inner text: that read raises, and the node must stay."""
+    session = await pool.create("svg", f"http://{site}/svg", None, None)
+    snap = await pool.snapshot(pool.sessions[session["id"]])
+    svgs = [node for node in snap["nodes"] if node["tag"] == "svg"]
+    assert len(svgs) == 2
+    assert svgs[0]["name"] == "Close"
+    assert svgs[1]["name"] == ""

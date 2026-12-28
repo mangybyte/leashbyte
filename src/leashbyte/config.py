@@ -85,7 +85,8 @@ class Settings(BaseSettings):
     def profile_root_is_absolute(cls, value: Path) -> Path:
         # A relative root can hide Chrome from the kill sweep: the running browser does
         # not carry the same string in its command line. Make the root absolute once.
-        return value.resolve()
+        # absolute(), not resolve(): a symlinked parent must not move the vault path.
+        return value.absolute()
 
     @model_validator(mode="after")
     def connect_timeout_fits_total_timeout(self) -> "Settings":

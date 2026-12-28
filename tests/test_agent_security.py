@@ -366,6 +366,10 @@ class TextPage:
         assert selector == "body"
         return self
 
+    @property
+    def first(self) -> "TextPage":
+        return self
+
     async def count(self) -> int:
         return 1
 
