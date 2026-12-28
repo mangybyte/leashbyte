@@ -93,10 +93,10 @@ class Fetcher:
         self.guard = URLGuard(settings.allowlist())
         self.semaphore = asyncio.Semaphore(settings.fetch_max_concurrency)
         self.throttle = HostThrottle(settings.fetch_min_host_interval_seconds)
-        # One lock per origin, so a slow robots.txt fetch delays only its own
-        # site. Each result stores the time it was fetched and is re-fetched
-        # after ROBOTS_TTL_SECONDS. The cache holds at most ROBOTS_CACHE_LIMIT
-        # origins.
+        # One lock per origin, so a slow robots.txt fetch blocks only its own
+        # site's robots check. Each result stores the time it was fetched and
+        # is re-fetched after ROBOTS_TTL_SECONDS. The cache holds at most
+        # ROBOTS_CACHE_LIMIT origins.
         self.robots: dict[str, tuple[float, RobotFileParser | None]] = {}
         self.robots_locks_guard = asyncio.Lock()
         self.robots_locks: dict[str, asyncio.Lock] = {}
