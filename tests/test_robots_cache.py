@@ -10,8 +10,10 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
+import pytest
 
 from leashbyte.config import Settings
+from leashbyte.errors import LeashByteError
 from leashbyte.fetch import Downloaded, Fetcher, HostThrottle
 
 
@@ -125,16 +127,40 @@ async def test_throttle_lock_dicts_stay_bounded() -> None:
 
 
 async def test_a_held_lock_with_a_waiter_survives_the_prune() -> None:
-    throttle = HostThrottle(60)
+    throttle = HostThrottle(0)
     for i in range(999):
         await throttle.wait(f"idle{i}.example")
-    held = asyncio.create_task(throttle.wait("slow.example"))
-    await asyncio.sleep(0.05)
+    # Hold one lock directly and queue a real waiter on it. The held host
+    # is seeded oldest, so a prune that read every lock as idle would drop
+    # it first and the test would fail.
+    slow = throttle.locks.setdefault("slow.example", asyncio.Lock())
+    await slow.acquire()
+    throttle.last_started["slow.example"] = -1.0
     waiting = asyncio.create_task(throttle.wait("slow.example"))
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0)
+    assert slow.locked(), "the held lock is not held"
+    assert slow._waiters, "the waiter did not queue on the lock"
     await throttle.wait("new.example")
     assert "slow.example" in throttle.locks, "a held lock with a waiter was pruned"
     assert len(throttle.locks) == 1000, f"the lock dict holds {len(throttle.locks)} entries"
-    held.cancel()
     waiting.cancel()
-    await asyncio.gather(held, waiting, return_exceptions=True)
+    await asyncio.gather(waiting, return_exceptions=True)
+    slow.release()
+
+
+async def test_a_blocked_robots_fetch_does_not_grow_the_lock_dict(monkeypatch) -> None:
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda host, port, family, kind: dns_answer("93.184.216.34", port)
+    )
+    fetcher = Fetcher(make_settings())
+
+    async def blocked(url: str, timeout: float, max_bytes: int) -> Downloaded:
+        raise LeashByteError(403, "blocked_host", "The host is not on the list.")
+
+    monkeypatch.setattr(fetcher, "download", blocked)
+
+    for i in range(200):
+        with pytest.raises(LeashByteError):
+            await fetcher.check_robots(f"http://b{i}.example/page", 10, 100_000)
+    assert len(fetcher.robots_locks) <= 1, "a run of blocked fetches grew the lock dict"
+    assert len(fetcher.robots) == 0, "a blocked fetch stored a cache row"
