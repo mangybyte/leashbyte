@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An unknown path or a wrong method now answers with the documented error shape: `code`, `message` and `request_id`, instead of `{"detail": ...}`. A `405` keeps its `Allow` header.
+
+### Changed
+
+- A long process no longer keeps one lock per site it ever saw. The per-host throttle dicts and the robots lock dict are pruned while the process runs. A lock that is held, or that has waiters, stays.
+
 ## 0.1.5 - 2026-12-28
 
 A page that never answers no longer stops the browser pool. A run no longer works on a site outside its list of allowed origins. The stack refuses to start while the database address or the search secret still holds an example value. If yours does, change it before you upgrade. The steps for the database password are in the Fixed section below.

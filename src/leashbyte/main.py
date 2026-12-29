@@ -5,14 +5,16 @@ import hmac
 import logging
 import re
 import uuid
+from collections.abc import Mapping
 from typing import Annotated
 from urllib.parse import quote
 
 import websockets
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
+from fastapi import Depends, FastAPI, Header, Query, Request, Response, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import APIKeyHeader
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
 from .browser_service import relay_websocket
@@ -55,12 +57,18 @@ def path_segment(value: str) -> str:
     return quote(value, safe="")
 
 
-def error_response(request: Request, status: int, code: str, message: str) -> JSONResponse:
+def error_response(
+    request: Request,
+    status: int,
+    code: str,
+    message: str,
+    headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "unknown")
     return JSONResponse(
         status_code=status,
         content={"error": {"code": code, "message": message, "request_id": request_id}},
-        headers={"X-Request-ID": request_id},
+        headers={**(headers or {}), "X-Request-ID": request_id},
     )
 
 
@@ -113,9 +121,18 @@ def create_app(settings: Settings | None = None, run_store: RunStore | None = No
     async def leashbyte_error(request: Request, error: LeashByteError) -> JSONResponse:
         return error_response(request, error.status_code, error.code, error.message)
 
-    @app.exception_handler(HTTPException)
-    async def http_error(request: Request, error: HTTPException) -> JSONResponse:
-        return error_response(request, error.status_code, "http_error", str(error.detail))
+    # The router raises the starlette class, the parent of the fastapi one,
+    # so the handler is registered on the starlette class. A 405 keeps its
+    # Allow header through error.headers.
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, error: StarletteHTTPException) -> JSONResponse:
+        return error_response(
+            request,
+            error.status_code,
+            "http_error",
+            str(error.detail),
+            headers=error.headers,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:

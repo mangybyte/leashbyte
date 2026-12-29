@@ -24,6 +24,15 @@ USER_AGENT = "LeashByte/0.1 (+https://leashbyte.com)"
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 ROBOTS_TTL_SECONDS = 3600.0
 ROBOTS_CACHE_LIMIT = 1000
+# A long process must not keep one lock per host it ever saw. The throttle
+# dicts are pruned at this size. The robots lock dict is pruned with the
+# bounded robots cache instead. A lock that is held or has waiters stays.
+THROTTLE_HOST_LIMIT = 1000
+
+
+def _lock_busy(lock: asyncio.Lock) -> bool:
+    """True when the lock is held or another task waits for it."""
+    return lock.locked() or bool(lock._waiters)  # noqa: SLF001
 
 
 class PinnedBackend(AnyIOBackend):
@@ -79,12 +88,28 @@ class HostThrottle:
 
     async def wait(self, host: str) -> None:
         async with self.guard:
+            if host not in self.locks and len(self.locks) >= THROTTLE_HOST_LIMIT:
+                self._prune()
             lock = self.locks.setdefault(host, asyncio.Lock())
         async with lock:
             elapsed = time.monotonic() - self.last_started.get(host, 0)
             if elapsed < self.interval:
                 await asyncio.sleep(self.interval - elapsed)
             self.last_started[host] = time.monotonic()
+
+    def _prune(self) -> None:
+        """Drop the oldest idle hosts so the two dicts stay bounded.
+
+        A lock that is held or has waiters stays, even past the limit.
+        """
+        idle = sorted(
+            (host for host, lock in self.locks.items() if not _lock_busy(lock)),
+            key=lambda host: self.last_started.get(host, 0.0),
+        )
+        while len(self.locks) >= THROTTLE_HOST_LIMIT and idle:
+            host = idle.pop(0)
+            del self.locks[host]
+            self.last_started.pop(host, None)
 
 
 class Fetcher:
@@ -268,6 +293,7 @@ class Fetcher:
                         parser.parse(downloaded.body.decode("utf-8", errors="replace").splitlines())
                 self.robots[origin] = (time.monotonic(), parser)
                 self._evict_robots()
+                self._prune_robots_locks()
         if parser is not None and not parser.can_fetch(USER_AGENT, target.url):
             raise LeashByteError(
                 403,
@@ -289,6 +315,19 @@ class Fetcher:
         while len(self.robots) > ROBOTS_CACHE_LIMIT:
             oldest = min(self.robots, key=lambda origin: self.robots[origin][0])
             del self.robots[oldest]
+
+    def _prune_robots_locks(self) -> None:
+        """Drop the lock of an origin the bounded cache no longer holds.
+
+        A lock that is held or has waiters stays, even without a cache row.
+        """
+        stale = [
+            origin
+            for origin, lock in self.robots_locks.items()
+            if origin not in self.robots and not _lock_busy(lock)
+        ]
+        for origin in stale:
+            del self.robots_locks[origin]
 
     async def process(self, downloaded: Downloaded, output_format: str) -> FetchResponse:
         content_type = downloaded.headers.get("content-type", "")
