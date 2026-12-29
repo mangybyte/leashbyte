@@ -267,32 +267,38 @@ class Fetcher:
         async with self.robots_locks_guard:
             origin_lock = self.robots_locks.setdefault(origin, asyncio.Lock())
         async with origin_lock:
-            cached = self.robots.get(origin)
-            if cached is not None and time.monotonic() - cached[0] < ROBOTS_TTL_SECONDS:
-                parser = cached[1]
-            else:
-                parser = None
-                robots_url = f"{origin}/robots.txt"
-                try:
-                    downloaded = await self.download(
-                        robots_url,
-                        timeout,
-                        min(max_bytes, 512_000),
-                    )
-                except LeashByteError as error:
-                    if error.code in {"blocked_address", "blocked_host", "url_credentials"}:
-                        raise
-                    parser = None
+            try:
+                cached = self.robots.get(origin)
+                if cached is not None and time.monotonic() - cached[0] < ROBOTS_TTL_SECONDS:
+                    parser = cached[1]
                 else:
-                    if downloaded.status in {401, 403} or downloaded.status >= 500:
-                        parser = RobotFileParser()
-                        parser.parse(["User-agent: *", "Disallow: /"])
-                    elif 200 <= downloaded.status < 300:
-                        parser = RobotFileParser()
-                        parser.set_url(robots_url)
-                        parser.parse(downloaded.body.decode("utf-8", errors="replace").splitlines())
-                self.robots[origin] = (time.monotonic(), parser)
-                self._evict_robots()
+                    parser = None
+                    robots_url = f"{origin}/robots.txt"
+                    try:
+                        downloaded = await self.download(
+                            robots_url,
+                            timeout,
+                            min(max_bytes, 512_000),
+                        )
+                    except LeashByteError as error:
+                        if error.code in {"blocked_address", "blocked_host", "url_credentials"}:
+                            raise
+                        parser = None
+                    else:
+                        if downloaded.status in {401, 403} or downloaded.status >= 500:
+                            parser = RobotFileParser()
+                            parser.parse(["User-agent: *", "Disallow: /"])
+                        elif 200 <= downloaded.status < 300:
+                            parser = RobotFileParser()
+                            parser.set_url(robots_url)
+                            parser.parse(
+                                downloaded.body.decode("utf-8", errors="replace").splitlines()
+                            )
+                    self.robots[origin] = (time.monotonic(), parser)
+                    self._evict_robots()
+            finally:
+                # Prune on every path, so a run of failed robots fetches
+                # cannot grow the lock dict either.
                 self._prune_robots_locks()
         if parser is not None and not parser.can_fetch(USER_AGENT, target.url):
             raise LeashByteError(

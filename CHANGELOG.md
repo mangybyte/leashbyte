@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- An unknown path or a wrong method now answers with the documented error shape: `code`, `message` and `request_id`, instead of `{"detail": ...}`. A `405` keeps its `Allow` header.
+- An unknown path or a wrong method of the public API now answers with the documented error shape: `code`, `message` and `request_id`, instead of `{"detail": ...}`. A `405` keeps its `Allow` header.
 
 ### Changed
 

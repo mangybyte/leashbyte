@@ -100,7 +100,7 @@ async def test_cached_results_expire_after_one_hour_and_the_cache_stays_bounded(
     assert len(fetcher.robots) <= 1000, "the cache grew past 1,000 results"
 
 
-async def test_the_lock_dicts_stay_bounded(monkeypatch) -> None:
+async def test_robots_locks_stay_bounded(monkeypatch) -> None:
     monkeypatch.setattr(
         socket, "getaddrinfo", lambda host, port, family, kind: dns_answer("93.184.216.34", port)
     )
@@ -115,8 +115,26 @@ async def test_the_lock_dicts_stay_bounded(monkeypatch) -> None:
         await fetcher.check_robots(f"http://s{i}.example/page", 10, 100_000)
     assert len(fetcher.robots_locks) <= 1000, "robots_locks grew past the cache limit"
 
+
+async def test_throttle_lock_dicts_stay_bounded() -> None:
     throttle = HostThrottle(0)
     for i in range(1200):
         await throttle.wait(f"h{i}.example")
     assert len(throttle.locks) <= 1000, "HostThrottle.locks grew past the limit"
     assert len(throttle.last_started) <= 1000, "last_started grew past the limit"
+
+
+async def test_a_held_lock_with_a_waiter_survives_the_prune() -> None:
+    throttle = HostThrottle(60)
+    for i in range(999):
+        await throttle.wait(f"idle{i}.example")
+    held = asyncio.create_task(throttle.wait("slow.example"))
+    await asyncio.sleep(0.05)
+    waiting = asyncio.create_task(throttle.wait("slow.example"))
+    await asyncio.sleep(0.05)
+    await throttle.wait("new.example")
+    assert "slow.example" in throttle.locks, "a held lock with a waiter was pruned"
+    assert len(throttle.locks) == 1000, f"the lock dict holds {len(throttle.locks)} entries"
+    held.cancel()
+    waiting.cancel()
+    await asyncio.gather(held, waiting, return_exceptions=True)
