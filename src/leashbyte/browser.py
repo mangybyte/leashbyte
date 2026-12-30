@@ -639,8 +639,20 @@ class BrowserPool:
 
     async def snapshot(self, session: Session) -> dict:
         await self.await_navigations(session)
-        async with self.page_limit(session, SNAPSHOT_SECONDS):
-            observed = await self.read_page(session)
+        try:
+            async with self.page_limit(session, SNAPSHOT_SECONDS):
+                observed = await self.read_page(session)
+        except PlaywrightError:
+            # A form click to a site off the list can destroy the page's
+            # execution context while the read runs, so the read raises before
+            # the recorded refusal is ever read. Give the same refusal a link
+            # click gets: name the refused site. A Playwright error with no
+            # refused site stays an error: a time limit or a dead browser must
+            # not pass for a refusal.
+            refused = session.refused_origin
+            if refused is None:
+                raise
+            raise await self.refuse_landing(session, refused)
         # A refusal the route recorded, and a page that a redirect left outside the
         # list. Chrome follows a redirect on its own, so the second is read here,
         # on the raw page URL, and not from the redacted text of the observation.

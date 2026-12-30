@@ -140,6 +140,39 @@ async def test_an_off_list_link_sends_nothing_to_its_server(pool, home, other) -
     assert (await pool.snapshot(session))["session_id"] == session.id
 
 
+async def test_an_off_list_form_sends_nothing_to_its_server(pool, home, other) -> None:
+    """A form button is held to the list too, and the refusal names the site.
+
+    A form click to a site off the list can destroy the page's execution
+    context while the read runs. The answer must still be the refusal, not a
+    failed request, and the off-list server must see no request at all.
+    """
+    home.pages["/"] = page(
+        "<title>home</title>"
+        f'<form method=post action="{other.origin}/"><input name=q aria-label=q>'
+        "<button>Go</button></form>"
+    )
+    other.pages["/"] = page("<title>other</title><p>The off-list page.</p>")
+    session = await open_pool_session(pool, "offlistform", f"{home.origin}/", [home.origin])
+    observed = await pool.snapshot(session)
+    with pytest.raises(LeashByteError) as caught:
+        await pool.act(
+            session,
+            BrowserActionRequest(
+                action="click",
+                snapshot_id=observed["snapshot_id"],
+                mark=mark_for(observed, "Go"),
+            ),
+        )
+    assert caught.value.code == "origin_not_allowed"
+    assert other.origin in caught.value.message
+    assert other.requests == []
+    # The refusal is reported once. The page moves off the refused site, so the
+    # next snapshot works and the session is not stuck.
+    assert session.refused_origin is None
+    assert (await pool.snapshot(session))["session_id"] == session.id
+
+
 async def test_an_on_list_link_still_works(pool, home, other) -> None:
     home.pages["/"] = page(
         f'<title>home</title><a href="/next">On list</a><a href="{other.origin}/">Off list</a>'
