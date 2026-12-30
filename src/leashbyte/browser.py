@@ -633,7 +633,9 @@ class BrowserPool:
         """
         session.refused_origin = None
         async with self.page_limit(session, PAGE_READ_SECONDS):
-            with suppress(PlaywrightError):
+            # A browser that died between the action and the refusal can have
+            # no pages left: the move then does nothing and the refusal stands.
+            with suppress(PlaywrightError, IndexError):
                 await session.context.pages[-1].goto("about:blank")
         return self.origin_refused(origin)
 
@@ -644,11 +646,11 @@ class BrowserPool:
                 observed = await self.read_page(session)
         except PlaywrightError:
             # A form click to a site off the list can destroy the page's
-            # execution context while the read runs, so the read raises before
-            # the recorded refusal is ever read. Give the same refusal a link
-            # click gets: name the refused site. A Playwright error with no
-            # refused site stays an error: a time limit or a dead browser must
-            # not pass for a refusal.
+            # execution context while the read runs. The page read then fails
+            # before the code checks the recorded refusal. Give the same
+            # refusal a link click gets: name the refused site. An error with
+            # no recorded refusal is raised again, so a time limit or a dead
+            # browser stays an error.
             refused = session.refused_origin
             if refused is None:
                 raise
@@ -911,6 +913,13 @@ class BrowserPool:
                             session, page, self.fill_secret(session, element, body.placeholder)
                         )
                 except PlaywrightError as error:
+                    refused = session.refused_origin
+                    if refused is not None:
+                        # The action sent the page to a refused site, and the
+                        # element then failed. Report the refusal with its
+                        # site, as navigate() does.
+                        session.refused_origin = None
+                        raise self.origin_refused(refused) from error
                     raise LeashByteError(
                         409, "action_failed", "The marked element did not accept the action."
                     ) from error

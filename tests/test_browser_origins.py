@@ -9,6 +9,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from leashbyte.browser import BrowserPool
 from leashbyte.config import Settings
@@ -165,12 +166,68 @@ async def test_an_off_list_form_sends_nothing_to_its_server(pool, home, other) -
             ),
         )
     assert caught.value.code == "origin_not_allowed"
+    assert caught.value.status_code == 403
     assert other.origin in caught.value.message
     assert other.requests == []
     # The refusal is reported once. The page moves off the refused site, so the
     # next snapshot works and the session is not stuck.
     assert session.refused_origin is None
     assert (await pool.snapshot(session))["session_id"] == session.id
+
+
+async def test_a_failed_page_read_reports_the_recorded_refusal(pool, home, other) -> None:
+    """The refusal branch of snapshot(), pinned without page timing.
+
+    A real page read can finish before it meets a destroyed context. A stub
+    read that raises makes the branch run every time. An error with no
+    recorded refusal must stay an error.
+    """
+    home.pages["/"] = page("<title>home</title>")
+    session = await open_pool_session(pool, "stubread", f"{home.origin}/", [home.origin])
+    await pool.snapshot(session)
+
+    async def fail_read(_session):
+        raise PlaywrightError("Execution context was destroyed")
+
+    real_read = pool.read_page
+    pool.read_page = fail_read
+    try:
+        # No recorded refusal: the error stays an error.
+        with pytest.raises(PlaywrightError):
+            await pool.snapshot(session)
+        # A recorded refusal: the refusal names the refused site.
+        session.refused_origin = other.origin
+        with pytest.raises(LeashByteError) as caught:
+            await pool.snapshot(session)
+    finally:
+        pool.read_page = real_read
+    assert caught.value.code == "origin_not_allowed"
+    assert caught.value.status_code == 403
+    assert other.origin in caught.value.message
+    assert session.refused_origin is None
+
+
+async def test_a_failed_click_after_a_recorded_refusal_names_the_site(pool, home, other) -> None:
+    """A click that fails after the route recorded a refusal gives the refusal."""
+    home.pages["/"] = page("<title>home</title>")
+    session = await open_pool_session(pool, "stubclick", f"{home.origin}/", [home.origin])
+    observed = await pool.snapshot(session)
+
+    class FailingElement:
+        async def click(self):
+            raise PlaywrightError("The element went away")
+
+    session.marks[1] = FailingElement()
+    session.refused_origin = other.origin
+    with pytest.raises(LeashByteError) as caught:
+        await pool.act(
+            session,
+            BrowserActionRequest(action="click", snapshot_id=observed["snapshot_id"], mark=1),
+        )
+    assert caught.value.code == "origin_not_allowed"
+    assert caught.value.status_code == 403
+    assert other.origin in caught.value.message
+    assert session.refused_origin is None
 
 
 async def test_an_on_list_link_still_works(pool, home, other) -> None:
