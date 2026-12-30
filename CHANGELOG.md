@@ -6,6 +6,7 @@
 
 - An unknown path or a wrong method of the public API now answers with the documented error shape: `code`, `message` and `request_id`, instead of `{"detail": ...}`. A `405` keeps its `Allow` header.
 - A click on a form button that goes to a site off the list now returns the refusal: HTTP 403 with the name of the refused site, the same as for a link click. Before, the page read that follows the click could fail first. The client then got HTTP 500 `internal_error` instead. The refused server still gets no request. A page read that fails with no refused site stays an error.
+- An action on a marked element that fails after a refused site is recorded now returns that refusal: HTTP 403 with the name of the site, instead of `action_failed`.
 
 ### Changed
 

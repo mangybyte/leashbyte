@@ -649,8 +649,9 @@ class BrowserPool:
             # execution context while the read runs. The page read then fails
             # before the code checks the recorded refusal. Give the same
             # refusal a link click gets: name the refused site. An error with
-            # no recorded refusal is raised again, so a time limit or a dead
-            # browser stays an error.
+            # no recorded refusal is raised again. Time limits and dead
+            # browsers are usually turned into their own errors first, in
+            # page_limit().
             refused = session.refused_origin
             if refused is None:
                 raise
@@ -915,9 +916,10 @@ class BrowserPool:
                 except PlaywrightError as error:
                     refused = session.refused_origin
                     if refused is not None:
-                        # The action sent the page to a refused site, and the
-                        # element then failed. Report the refusal with its
-                        # site, as navigate() does.
+                        # A refused site is recorded, from this action or
+                        # from a navigation before it, and the element then
+                        # failed. Report the refusal with its site, as
+                        # navigate() does.
                         session.refused_origin = None
                         raise self.origin_refused(refused) from error
                     raise LeashByteError(
